@@ -200,3 +200,27 @@ usageClearBtn.addEventListener("click", async () => {
   usageClearBtn.textContent = "Clear";
   clearArmed = false;
 });
+
+// "Serve PDF": reopen the tab's PDF in the bundled pdf.js viewer — the
+// browser's own PDF viewer is a plugin content.js can't reach. Offered for any
+// http(s)/file page that looks like a PDF (the plugin page gives no other hint).
+const servePdfBtn = document.getElementById("serve-pdf");
+const PDF_VIEWER = chrome.runtime.getURL("pdfjs/web/viewer.html");
+chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+  const url = tab?.url || "";
+  if (!/^(https?|file):/.test(url) || !/\.pdf($|[?#])/i.test(url)) return;
+  servePdfBtn.hidden = false;
+  servePdfBtn.addEventListener("click", async () => {
+    await chrome.tabs.update(tab.id, { url: `${PDF_VIEWER}?src=${encodeURIComponent(url)}` });
+    window.close();
+  });
+});
+
+// Auto-serve (background.js): on unless explicitly turned off.
+const autoServeInput = document.getElementById("auto-serve-pdf");
+chrome.storage.local.get("autoServePdf", ({ autoServePdf }) => {
+  autoServeInput.checked = autoServePdf !== false;
+});
+autoServeInput.addEventListener("change", () => {
+  chrome.storage.local.set({ autoServePdf: autoServeInput.checked });
+});

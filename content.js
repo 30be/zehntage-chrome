@@ -43,7 +43,18 @@ function hasKeyForProvider(provider, keys) {
 
 // --- Site filtering ---
 
+// The page being read. In the bundled pdf.js viewer (pdf-viewer.js) that's the
+// served PDF, not the chrome-extension:// viewer URL.
+function pageUrl() {
+  return window.zehntagePageUrl || location.href;
+}
+
 async function checkSiteEnabled() {
+  // The user opened this PDF in our viewer on purpose ("Serve PDF").
+  if (window.zehntagePageUrl) {
+    enabled = true;
+    return;
+  }
   const { sitePatterns } = await chrome.storage.local.get("sitePatterns");
   if (!sitePatterns || sitePatterns.length === 0) {
     enabled = true;
@@ -473,7 +484,7 @@ function handleDiscuss(btn) {
   const text = btn.dataset.text;
   const context = (btn.dataset.context || "").substring(0, 1000);
 
-  const prompt = `While reading ${window.location.href} I came across this passage:
+  const prompt = `While reading ${pageUrl()} I came across this passage:
 
 ${context}
 
@@ -502,7 +513,7 @@ function opusAnswer(text, context, isSingleWord) {
         action: "translate",
         text,
         context,
-        url: location.href.substring(0, 200),
+        url: pageUrl().substring(0, 200),
         isSingleWord,
         opus: true,
       });
@@ -813,7 +824,7 @@ async function lookupSelection() {
         action: "translate",
         text,
         context,
-        url: location.href.substring(0, 200),
+        url: pageUrl().substring(0, 200),
         isSingleWord,
         sentAt: Date.now(), // epoch: comparable across page and service worker
       });

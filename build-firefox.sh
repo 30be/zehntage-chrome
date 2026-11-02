@@ -16,8 +16,8 @@ GECKO_ID="zehntage@lykd"
 
 rm -rf build/firefox dist
 mkdir -p build/firefox dist
-cp background.js content.js content.css build/firefox/
-cp -r icons popup build/firefox/
+cp background.js content.js content.css pdf-viewer.js build/firefox/
+cp -r icons popup pdfjs build/firefox/
 
 python3 - "$GECKO_ID" <<'PY'
 import json, sys

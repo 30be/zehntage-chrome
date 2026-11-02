@@ -7,3 +7,6 @@ build/
 dist/
 web-ext-artifacts/
 node_modules/
+
+# pdf.js viewer (fetched by vendor-pdfjs.sh)
+pdfjs/

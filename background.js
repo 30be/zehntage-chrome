@@ -802,3 +802,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Load words on install/startup
 chrome.runtime.onInstalled.addListener(() => loadWords());
 chrome.runtime.onStartup.addListener(() => loadWords());
+
+// --- Auto-serve PDFs ---
+
+// Every PDF opened in a tab is moved into the bundled pdf.js viewer
+// (pdfjs/web/viewer.html, see pdf-viewer.js), where content.js can reach the
+// text — the browser's own viewer is a plugin it can't. Off via the popup's
+// "autoServePdf" checkbox.
+const PDF_VIEWER = chrome.runtime.getURL("pdfjs/web/viewer.html");
+
+// Web PDFs are recognised by their Content-Type (URLs often lack ".pdf");
+// tabId → URL, consumed when that navigation commits. file:// never reaches
+// webRequest, so local files go by the ".pdf" suffix instead.
+const pdfResponses = new Map();
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    const type = details.responseHeaders?.find((h) => h.name.toLowerCase() === "content-type");
+    if (type && /^application\/pdf\b/i.test(type.value || "")) pdfResponses.set(details.tabId, details.url);
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] },
+  ["responseHeaders"]
+);
+
+chrome.webNavigation.onCommitted.addListener(async (details) => {
+  if (details.frameId !== 0) return;
+  const { tabId, url } = details;
+  const servedPdf = pdfResponses.get(tabId) === url;
+  pdfResponses.delete(tabId);
+  const localPdf = /^file:/.test(url) && /\.pdf$/i.test(new URL(url).pathname);
+  if (!servedPdf && !localPdf) return;
+  // Back/forward onto the original PDF: leave it, or Back would bounce straight
+  // into the viewer again and the user could never leave it.
+  if (details.transitionQualifiers.includes("forward_back")) return;
+  const { autoServePdf } = await chrome.storage.local.get("autoServePdf");
+  if (autoServePdf === false) return;
+  // Firefox's moz-extension pages can't read file:// — leave local PDFs to its
+  // own pdf.js there (Ctrl+O in our viewer still works).
+  if (localPdf && PDF_VIEWER.startsWith("moz-extension:")) return;
+  chrome.tabs.update(tabId, { url: `${PDF_VIEWER}?src=${encodeURIComponent(url)}` });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => pdfResponses.delete(tabId));

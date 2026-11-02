@@ -80,3 +80,26 @@ textarea {
   white-space: pre-wrap;
   color: #a6adc8;
 }
+
+#serve-pdf {
+  display: block;
+  width: 100%;
+  margin: 0 0 12px;
+}
+
+#serve-pdf[hidden] {
+  display: none;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 12px;
+}
+
+label.check input {
+  width: auto;
+  margin: 0;
+}

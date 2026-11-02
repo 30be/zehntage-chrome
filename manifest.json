@@ -6,9 +6,12 @@
   "permissions": [
     "storage",
     "activeTab",
-    "nativeMessaging"
+    "nativeMessaging",
+    "webNavigation",
+    "webRequest"
   ],
   "host_permissions": [
+    "http://*/*",
     "https://*/*"
   ],
   "background": {
