@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Native messaging host for the "Ask Opus" button: runs the prompt through the
-// local Claude Code CLI (subscription auth), not the API. Chrome spawns this
-// once per request and speaks length-prefixed JSON over stdin/stdout:
-//   in:  { prompt, system }
-//   out: { text, usage: { in, out } } | { error }
+// local Claude Code CLI (subscription auth), not the API. It also keeps the
+// durable copy of the usage log. Chrome spawns this once per request and
+// speaks length-prefixed JSON over stdin/stdout:
+//   in:  { prompt, system }  → out: { text, usage: { in, out } } | { error }
+//   in:  { usage: entry }    → out: { ok: true } | { error }
 // stdout is the protocol channel — never log to it.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,6 +14,21 @@ import path from "node:path";
 // Chrome discards the host's stderr, so failures land here instead.
 const LOG = path.join(os.tmpdir(), "zehntage-opus-host.log");
 const log = (line) => fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`);
+
+// Every lookup's usage entry, one JSON object per line, appended forever. The
+// copy in storage.local is capped and dies with the extension's storage (a
+// reinstall, "Clear", clearing site data); this file is the one to analyze.
+const USAGE_FILE = path.join(
+  process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"),
+  "zehntage",
+  "usage.jsonl"
+);
+
+function appendUsage(entry) {
+  fs.mkdirSync(path.dirname(USAGE_FILE), { recursive: true });
+  fs.appendFileSync(USAGE_FILE, JSON.stringify(entry) + "\n");
+  return { ok: true };
+}
 
 function readMessage() {
   return new Promise((resolve, reject) => {
@@ -80,8 +96,8 @@ function runClaude(prompt, system) {
 
 log(`start pid ${process.pid} argv ${JSON.stringify(process.argv.slice(2))} PATH=${process.env.PATH}`);
 try {
-  const { prompt, system } = await readMessage();
-  writeMessage(await runClaude(prompt, system));
+  const msg = await readMessage();
+  writeMessage(msg.usage ? appendUsage(msg.usage) : await runClaude(msg.prompt, msg.system));
 } catch (e) {
   log(`error: ${e.message}`);
   writeMessage({ error: e.message });

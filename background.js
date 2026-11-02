@@ -487,12 +487,18 @@ function countWords(text) {
 // Every translate request is recorded in storage.local "usageLog" (newest
 // last), so selection sizes and real token counts can be analyzed before
 // picking a selection limit. Export / stats live in the settings popup.
+// That copy is capped and lost whenever the extension's storage is, so each
+// entry is also appended to a file on disk by the native host (desktop only;
+// silently skipped where the host isn't installed).
 const USAGE_LOG_MAX = 5000;
 let usageLogWrite = Promise.resolve();
 
 // Writes are chained so two lookups finishing together (answer + background
 // Opus) can't read the same array and drop each other's entry.
 function logUsage(entry) {
+  if (chrome.runtime.sendNativeMessage) {
+    chrome.runtime.sendNativeMessage(OPUS_HOST, { usage: entry }).catch(() => {});
+  }
   usageLogWrite = usageLogWrite
     .then(async () => {
       const { usageLog = [] } = await chrome.storage.local.get("usageLog");

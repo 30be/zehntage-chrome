@@ -68,7 +68,8 @@ textarea {
   color: #a6adc8;
 }
 
-#word-count {
+#word-count,
+#usage-note {
   margin-top: 4px;
   font-size: 12px;
   color: #6c7086;
