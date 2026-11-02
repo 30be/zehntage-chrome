@@ -14,6 +14,8 @@ let opusCache = {};
 // The answer model itself is Opus (over the API) — then the CLI Opus prefetch
 // would only duplicate it. Kept in sync from storage (init + onChanged).
 let answerModelIsOpus = false;
+// Answers are labelled "Opus fast" / "Opus" (API) or "Opus CLI" (claude -p).
+const isOpusLabel = (model) => typeof model === "string" && model.startsWith("Opus");
 function updateAnswerModel({ provider, claudeModel }) {
   answerModelIsOpus = provider === "claude" && claudeModel === "claude-opus-5-5";
 }
@@ -142,7 +144,7 @@ function showLoading(rect) {
   createPopup(rect, '<span class="zehntage-loading">Translating...</span>');
 }
 
-function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model) {
+function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model, timingTitle) {
   const wordLower = word.toLowerCase();
   const alreadySaved = knownWords.hasOwnProperty(wordLower);
   const display = article ? `${article} ${word}` : word;
@@ -162,7 +164,8 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   }
   if (elapsed) {
     const label = model ? `${elapsed} · ${model}` : elapsed;
-    html += `<div class="zehntage-elapsed">${escapeHtml(label)}</div>`;
+    const title = timingTitle ? ` title="${escapeAttr(timingTitle)}"` : "";
+    html += `<div class="zehntage-elapsed"${title}>${escapeHtml(label)}</div>`;
   }
 
   let actions = "";
@@ -179,7 +182,7 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   actions += `<button class="btn-discuss" data-text="${escapeAttr(word)}" data-context="${escapeAttr(refContext)}">Discuss</button>`;
   // Native messaging (the local Claude CLI) only exists on desktop, and an
   // answer that already came from Opus has nothing to upgrade to.
-  if (!isMobile() && model !== "Opus") {
+  if (!isMobile() && !isOpusLabel(model)) {
     actions += `<button class="btn-discuss btn-opus" title="Shortcut: o">Ask Opus</button>`;
   }
   html += `<div class="actions">${actions}</div>`;
@@ -399,7 +402,7 @@ async function handleAddWord(btn) {
   let { translation, notes, context, article = "" } = btn.dataset;
 
   btn.disabled = true;
-  if (!isMobile() && btn.dataset.model !== "Opus") {
+  if (!isMobile() && !isOpusLabel(btn.dataset.model)) {
     btn.textContent = "Opus…";
     try {
       const { result: r } = await opusAnswer(word, btn.dataset.pageContext || "", true);
@@ -640,6 +643,26 @@ function previewHtml(text, word, isSingleWord) {
   return `<div class="zehntage-preview">${html}</div>`;
 }
 
+// Hover text for the timing line: page-side times (since the selection) next
+// to the API-side ones (since the request left the background script), so a
+// slow answer shows whether the API, the stream or the page is to blame.
+function timingSummary(page, api) {
+  if (!api) return "";
+  const s = (ms) => (ms === undefined ? "–" : (ms / 1000).toFixed(2) + "s");
+  const lines = [
+    `page: ready ${s(page.ready)} · sent ${s(page.sent)} · popup ${s(page.popup)} · first chunk ${s(page.firstChunk)} · done ${s(page.done)} (${page.chunks} chunks)`,
+    `worker: received +${api.received ?? "–"}ms after send · fetch +${api.preFetch ?? "–"}ms after that`,
+    `API: headers ${s(api.headers)} · first text ${s(api.firstText)} · last text ${s(api.lastText)} (${api.deltas} deltas)`,
+  ];
+  if (api.outputTokens !== undefined) {
+    const streamS = (api.lastText - api.firstText) / 1000;
+    const tps = streamS > 0 ? ` · ${Math.round(api.outputTokens / streamS)} tok/s while streaming` : "";
+    lines.push(`tokens: ${api.outputTokens} out, ${api.thinkingTokens ?? 0} thinking${tps}`);
+  }
+  if (api.fastRateLimited) lines.push("fast mode was rate-limited → answered at standard speed");
+  return lines.join("\n");
+}
+
 // --- Selection handling ---
 
 // Set when a mousedown dismissed an open popup during the current gesture.
@@ -748,20 +771,24 @@ async function lookupSelection() {
     return;
   }
 
-  showLoading(rect);
-  // Grab the loading span so streamed chunks can update it in place, without
-  // tearing down and rebuilding the whole popup on every delta.
-  const loadingEl = popup ? popup.querySelector(".zehntage-loading") : null;
+  // The loading span, set right after the request is sent (below) — streamed
+  // chunks update it in place instead of rebuilding the popup on every delta.
+  let loadingEl = null;
   // Store the result in the cache that was current when we asked, so a model
   // switch mid-request can't slip the old model's answer into the fresh cache.
   const cache = lookupCache;
 
   try {
-    const { result, model } = await new Promise((resolve) => {
+    // Page-side timestamps (ms since the selection was acted on), to set
+    // against the API-side ones in msg.timing — see timingSummary.
+    const pageTiming = { chunks: 0, ready: Math.round(performance.now() - startTime) };
+    const pageMs = () => Math.round(performance.now() - startTime);
+    const { result, model, timing } = await new Promise((resolve) => {
       const port = chrome.runtime.connect({ name: "translate" });
-      activeTranslatePort = port;
       port.onMessage.addListener((msg) => {
         if (msg.type === "chunk") {
+          if (pageTiming.firstChunk === undefined) pageTiming.firstChunk = pageMs();
+          pageTiming.chunks++;
           if (loadingEl && shouldRender(myGen, requestSeq)) {
             loadingEl.classList.remove("zehntage-retrying");
             const html = previewHtml(msg.text, text, isSingleWord);
@@ -781,14 +808,28 @@ async function lookupSelection() {
           resolve(msg);
         }
       });
+      pageTiming.sent = pageMs();
       port.postMessage({
         action: "translate",
         text,
         context,
         url: location.href.substring(0, 200),
         isSingleWord,
+        sentAt: Date.now(), // epoch: comparable across page and service worker
       });
+      // Only now draw the loading popup: building it forces a layout of the
+      // whole page, which shouldn't delay the request. createPopup's
+      // removePopup disconnects activeTranslatePort (the previous lookup), so
+      // this port becomes the active one only afterwards — or it would cancel
+      // its own request.
+      showLoading(rect);
+      activeTranslatePort = port;
+      loadingEl = popup ? popup.querySelector(".zehntage-loading") : null;
+      pageTiming.popup = pageMs();
     });
+    pageTiming.done = pageMs();
+    const timingTitle = timingSummary(pageTiming, timing);
+    if (timingTitle) console.log("[ZehnTage] timing\n" + timingTitle);
 
     // Superseded by a newer selection or dismissed while we waited → drop it.
     if (!shouldRender(myGen, requestSeq)) return;
@@ -812,7 +853,8 @@ async function lookupSelection() {
       context,
       elapsedNow(),
       result.lang || "",
-      model
+      model,
+      timingTitle
     );
   } catch (err) {
     if (!shouldRender(myGen, requestSeq)) return;
@@ -1030,7 +1072,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     chrome.storage.local.get(["provider", "claudeModel"]).then(updateAnswerModel);
   }
   if (["provider", "groqModel", "claudeModel"].some((k) => changes[k] && changes[k].oldValue !== changes[k].newValue)) {
-    lookupCache = Object.fromEntries(Object.entries(lookupCache).filter(([, v]) => v.model === "Opus"));
+    lookupCache = Object.fromEntries(Object.entries(lookupCache).filter(([, v]) => isOpusLabel(v.model)));
   }
   if (
     changes.apiKey ||

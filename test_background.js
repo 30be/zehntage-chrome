@@ -60,7 +60,7 @@ function claudeReasoningParams(model) {
     return { max_tokens: 1024, thinking: { type: "disabled" }, output_config: { effort: "low" } };
   }
   if (model === "claude-opus-5-5") {
-    return { max_tokens: 4096, output_config: { effort: "low" } };
+    return { max_tokens: 4096, output_config: { effort: "low" }, speed: "fast" };
   }
   return { max_tokens: 4096 };
 }
@@ -232,12 +232,14 @@ test("claudeReasoningParams leaves other models' thinking alone, with headroom",
     const p = claudeReasoningParams(m);
     assert(!("thinking" in p), `${m}: no thinking field`);
     assert(!("output_config" in p), `${m}: no output_config`);
+    assert(!("speed" in p), `${m}: no fast mode`);
     assert(p.max_tokens >= 2048, `${m}: max_tokens leaves room for thinking`);
   }
 });
 
 test("claudeReasoningParams runs Opus 5.5 at low effort, never thinking disabled", () => {
   const p = claudeReasoningParams("claude-opus-5-5");
+  assertEqual(p.speed, "fast", "fast mode");
   assert(!("thinking" in p), "no thinking field (disabled is a 400 on Opus 5.5)");
   assertEqual(p.output_config && p.output_config.effort, "low", "low effort");
   assert(p.max_tokens >= 2048, "max_tokens leaves room for thinking");

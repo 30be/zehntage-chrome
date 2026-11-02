@@ -73,3 +73,10 @@ textarea {
   font-size: 12px;
   color: #6c7086;
 }
+
+#usage-stats {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  color: #a6adc8;
+}

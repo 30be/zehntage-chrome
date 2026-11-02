@@ -3,7 +3,7 @@
 // local Claude Code CLI (subscription auth), not the API. Chrome spawns this
 // once per request and speaks length-prefixed JSON over stdin/stdout:
 //   in:  { prompt, system }
-//   out: { text } | { error }
+//   out: { text, usage: { in, out } } | { error }
 // stdout is the protocol channel — never log to it.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -42,7 +42,7 @@ function runClaude(prompt, system) {
   const args = [
     "-p",
     "--model", "opus",
-    "--effort", "high",
+    "--effort", "low", // thinking can't be turned off on Opus 5.5; low is the minimum
     "--tools", "",
     "--strict-mcp-config",
     "--setting-sources", "",
@@ -65,7 +65,14 @@ function runClaude(prompt, system) {
         return reject(new Error(`claude exited ${code}: ${(err || out).trim().slice(0, 300)}`));
       }
       if (res.is_error) return reject(new Error(res.result || "claude reported an error"));
-      resolve(res.result);
+      const u = res.usage || {};
+      resolve({
+        text: res.result,
+        usage: {
+          in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+          out: u.output_tokens,
+        },
+      });
     });
     child.stdin.end(prompt);
   });
@@ -74,7 +81,7 @@ function runClaude(prompt, system) {
 log(`start pid ${process.pid} argv ${JSON.stringify(process.argv.slice(2))} PATH=${process.env.PATH}`);
 try {
   const { prompt, system } = await readMessage();
-  writeMessage({ text: await runClaude(prompt, system) });
+  writeMessage(await runClaude(prompt, system));
 } catch (e) {
   log(`error: ${e.message}`);
   writeMessage({ error: e.message });

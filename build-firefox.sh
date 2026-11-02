@@ -33,7 +33,9 @@ PY
 
 python3 - <<'PY'
 import zipfile, os
-root, out = 'build/firefox', 'dist/zehntage-firefox-0.1.0.xpi'
+import json
+ver = json.load(open('manifest.json'))['version']
+root, out = 'build/firefox', f'dist/zehntage-firefox-{ver}.xpi'
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for dp, _, fs in os.walk(root):
         for f in sorted(fs):

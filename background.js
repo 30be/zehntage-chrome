@@ -95,6 +95,13 @@ async function readSSE(resp, onEvent) {
   }
 }
 
+// Token usage from an OpenAI-style stream chunk: Groq puts it in x_groq.usage
+// on the final chunk, Cerebras in a top-level usage field.
+function openAiUsage(evt) {
+  const u = (evt.x_groq && evt.x_groq.usage) || evt.usage;
+  return u ? { in: u.prompt_tokens, out: u.completion_tokens } : null;
+}
+
 function jsonSystemPrompt(jsonSchema) {
   return `Respond with only a JSON object matching this schema, no other text: ${JSON.stringify(jsonSchema)}`;
 }
@@ -108,7 +115,7 @@ function parseModelJson(full, label) {
   return JSON.parse(full.slice(start, end + 1));
 }
 
-async function callGemini(prompt, schema, onChunk) {
+async function callGemini(prompt, schema, onChunk, meta = {}) {
   const { apiKey } = await chrome.storage.local.get("apiKey");
   if (!apiKey) throw new Error("API key not set");
 
@@ -139,6 +146,10 @@ async function callGemini(prompt, schema, onChunk) {
 
   let full = "";
   await readSSE(resp, (evt) => {
+    // Every chunk carries the running usageMetadata; the last one is final.
+    if (evt.usageMetadata) {
+      meta.usage = { in: evt.usageMetadata.promptTokenCount, out: evt.usageMetadata.candidatesTokenCount };
+    }
     const part =
       evt.candidates &&
       evt.candidates[0] &&
@@ -154,7 +165,7 @@ async function callGemini(prompt, schema, onChunk) {
   return parseModelJson(full, "Gemini");
 }
 
-async function callGroq(prompt, schema, onChunk) {
+async function callGroq(prompt, schema, onChunk, meta = {}) {
   const { groqApiKey, groqModel } = await chrome.storage.local.get(["groqApiKey", "groqModel"]);
   if (!groqApiKey) throw new Error("Groq API key not set");
   const model = groqModel || GROQ_MODEL;
@@ -193,6 +204,8 @@ async function callGroq(prompt, schema, onChunk) {
 
   let full = "";
   await readSSE(resp, (evt) => {
+    const usage = openAiUsage(evt);
+    if (usage) meta.usage = usage;
     const delta = evt.choices && evt.choices[0] && evt.choices[0].delta && evt.choices[0].delta.content;
     if (delta) {
       full += delta;
@@ -209,43 +222,63 @@ async function callGroq(prompt, schema, onChunk) {
 // default thinking pass (like gpt-oss-120b's "high") and gets max_tokens
 // headroom so thinking can't cut the JSON off. Exact IDs only: Sonnet 5.5 and
 // Opus 5.5 reject thinking "disabled" with a 400 — Opus 5.5 can only be turned
-// down to low effort, where it thinks briefly (TTFT ~1.5-2s in testing).
+// down to low effort, where it thinks briefly. It also runs in fast mode (same
+// model, ~4x the streaming speed, 2x the price): a word answer took 1.3-2.3s
+// vs 2.1-3.1s at standard speed in testing.
 function claudeReasoningParams(model) {
   if (model === "claude-haiku-5-5") {
     return { max_tokens: 1024, thinking: { type: "disabled" }, output_config: { effort: "low" } };
   }
   if (model === "claude-opus-5-5") {
-    return { max_tokens: 4096, output_config: { effort: "low" } };
+    return { max_tokens: 4096, output_config: { effort: "low" }, speed: "fast" };
   }
   return { max_tokens: 4096 };
 }
 
-async function callClaude(prompt, schema, onChunk) {
+async function callClaude(prompt, schema, onChunk, meta = {}) {
+  const fetchAt = Date.now();
   const { claudeApiKey, claudeModel } = await chrome.storage.local.get(["claudeApiKey", "claudeModel"]);
   if (!claudeApiKey) throw new Error("Anthropic API key not set");
   const model = claudeModel || CLAUDE_MODEL;
   const params = claudeReasoningParams(model);
   const jsonSchema = toJsonSchema(schema);
 
-  const resp = await fetch(CLAUDE_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": claudeApiKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model,
-      ...params,
-      // No output_config.format: constrained decoding added ~600ms to time to
-      // first token on every model. The system prompt alone gave valid JSON in
-      // 28/28 Haiku 5.5 runs, and parseModelJson trims any stray preamble.
-      stream: true,
-      system: jsonSystemPrompt(jsonSchema),
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
+  const send = (p) =>
+    fetch(CLAUDE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": claudeApiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+        ...(p.speed === "fast" ? { "anthropic-beta": "fast-mode-2026-02-01" } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        ...p,
+        // No output_config.format: constrained decoding added ~600ms to time to
+        // first token on every model. The system prompt alone gave valid JSON in
+        // 28/28 Haiku 5.5 runs, and parseModelJson trims any stray preamble.
+        stream: true,
+        system: jsonSystemPrompt(jsonSchema),
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+  // Where the time goes, reported with the answer (hover the timing line).
+  const t0 = performance.now();
+  const ms = () => Math.round(performance.now() - t0);
+  const timing = (meta.timing = { ...meta.timing, deltas: 0 });
+  if (meta.receivedAt) timing.preFetch = fetchAt - meta.receivedAt;
+  let resp = await send(params);
+  // Fast mode has its own rate limit: when it is hit, answer at standard speed
+  // rather than wait for the retry loop's backoff.
+  if (resp.status === 429 && params.speed === "fast") {
+    const { speed, ...standard } = params;
+    resp = await send(standard);
+    timing.fastRateLimited = true;
+  }
+  timing.headers = ms();
 
   if (!resp.ok) {
     const text = await resp.text();
@@ -265,9 +298,23 @@ async function callClaude(prompt, schema, onChunk) {
   await readSSE(resp, (evt) => {
     if (evt.type === "content_block_delta" && evt.delta && evt.delta.type === "text_delta") {
       full += evt.delta.text;
+      if (timing.firstText === undefined) timing.firstText = ms();
+      timing.lastText = ms();
+      timing.deltas++;
       if (onChunk) onChunk(full);
+    } else if (evt.type === "message_start" && evt.message && evt.message.usage) {
+      // What the API actually ran ("fast" / "standard"), not what was asked.
+      meta.speed = evt.message.usage.speed;
+      const u = evt.message.usage;
+      meta.usage = { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) };
     } else if (evt.type === "message_delta" && evt.delta && evt.delta.stop_reason) {
       stopReason = evt.delta.stop_reason;
+      if (evt.usage && evt.usage.speed) meta.speed = evt.usage.speed;
+      if (evt.usage) {
+        timing.outputTokens = evt.usage.output_tokens;
+        meta.usage = { ...meta.usage, out: evt.usage.output_tokens };
+        timing.thinkingTokens = evt.usage.output_tokens_details && evt.usage.output_tokens_details.thinking_tokens;
+      }
     } else if (evt.type === "error") {
       streamError = (evt.error && evt.error.message) || "stream error";
     }
@@ -279,7 +326,7 @@ async function callClaude(prompt, schema, onChunk) {
   return parseModelJson(full, "Claude");
 }
 
-async function callCerebras(prompt, schema, onChunk) {
+async function callCerebras(prompt, schema, onChunk, meta = {}) {
   const { cerebrasApiKey } = await chrome.storage.local.get("cerebrasApiKey");
   if (!cerebrasApiKey) throw new Error("Cerebras API key not set");
 
@@ -310,6 +357,8 @@ async function callCerebras(prompt, schema, onChunk) {
 
   let full = "";
   await readSSE(resp, (evt) => {
+    const usage = openAiUsage(evt);
+    if (usage) meta.usage = usage;
     const delta = evt.choices && evt.choices[0] && evt.choices[0].delta && evt.choices[0].delta.content;
     if (delta) {
       full += delta;
@@ -320,16 +369,17 @@ async function callCerebras(prompt, schema, onChunk) {
   return parseModelJson(full, "Cerebras");
 }
 
-// One-shot: the host runs `claude -p` with Opus at high effort and replies
+// One-shot: the host runs `claude -p` with Opus at low effort and replies
 // with the final text. No streaming — the answer replaces the shown one only
 // once it is complete anyway.
-async function callOpusCli(prompt, schema) {
+async function callOpusCli(prompt, schema, meta = {}) {
   const reply = await chrome.runtime.sendNativeMessage(OPUS_HOST, {
     prompt,
     system: jsonSystemPrompt(toJsonSchema(schema)),
   });
   if (!reply) throw new Error("Opus host gave no reply");
   if (reply.error) throw new Error(reply.error);
+  if (reply.usage) meta.usage = reply.usage;
   return parseModelJson(reply.text, "Opus");
 }
 
@@ -338,12 +388,13 @@ async function modelLabel() {
   const { provider, groqModel, claudeModel } = await chrome.storage.local.get(["provider", "groqModel", "claudeModel"]);
   if (provider === "claude") {
     const m = claudeModel || CLAUDE_MODEL;
-    // "Opus" also hides the "Ask Opus" button and skips the CLI card (content.js).
+    // Any "Opus…" label hides the "Ask Opus" button and skips the CLI card
+    // (content.js isOpusLabel).
     return m.includes("haiku") ? "Haiku" : m.includes("opus") ? "Opus" : "Sonnet";
   }
   if (provider === "groq") {
     const m = groqModel || GROQ_MODEL;
-    return m.includes("qwen") ? "Qwen" : m.includes("20b") ? "GPT-OSS 20B" : "GPT-OSS 120B";
+    return m.includes("qwen") ? "Qwen" : m.includes("120b") ? "GPT-OSS 120B" : "GPT-OSS 20B";
   }
   if (provider === "cerebras") return "GLM";
   return "Gemini";
@@ -351,12 +402,14 @@ async function modelLabel() {
 
 // Route to the provider chosen in settings (defaults to Gemini). onChunk, if
 // given, is called with the accumulated raw text as it streams in.
-async function callModel(prompt, schema, onChunk) {
+// meta, if given, collects facts about the run (meta.usage tokens, meta.speed
+// for Claude).
+async function callModel(prompt, schema, onChunk, meta) {
   const { provider } = await chrome.storage.local.get("provider");
-  if (provider === "groq") return callGroq(prompt, schema, onChunk);
-  if (provider === "claude") return callClaude(prompt, schema, onChunk);
-  if (provider === "cerebras") return callCerebras(prompt, schema, onChunk);
-  return callGemini(prompt, schema, onChunk);
+  if (provider === "groq") return callGroq(prompt, schema, onChunk, meta);
+  if (provider === "claude") return callClaude(prompt, schema, onChunk, meta);
+  if (provider === "cerebras") return callCerebras(prompt, schema, onChunk, meta);
+  return callGemini(prompt, schema, onChunk, meta);
 }
 
 function buildWordPrompt(word, context, url) {
@@ -419,8 +472,52 @@ ${text}
 ===`;
 }
 
+// meta.usage → flat log fields; absent when the provider reported nothing.
+function tokens(meta) {
+  const u = meta.usage || {};
+  return { inTok: u.in, outTok: u.out };
+}
+
 function countWords(text) {
   return (text.trim().match(/\S+/g) || []).length;
+}
+
+// --- Usage log ---
+
+// Every translate request is recorded in storage.local "usageLog" (newest
+// last), so selection sizes and real token counts can be analyzed before
+// picking a selection limit. Export / stats live in the settings popup.
+const USAGE_LOG_MAX = 5000;
+let usageLogWrite = Promise.resolve();
+
+// Writes are chained so two lookups finishing together (answer + background
+// Opus) can't read the same array and drop each other's entry.
+function logUsage(entry) {
+  usageLogWrite = usageLogWrite
+    .then(async () => {
+      const { usageLog = [] } = await chrome.storage.local.get("usageLog");
+      usageLog.push(entry);
+      await chrome.storage.local.set({ usageLog: usageLog.slice(-USAGE_LOG_MAX) });
+    })
+    .catch(() => {});
+  return usageLogWrite;
+}
+
+function usageEntry(msg, kind, prompt) {
+  let host = "";
+  try {
+    host = new URL(msg.url).hostname;
+  } catch {}
+  return {
+    t: new Date().toISOString(),
+    kind, // "word" | "ref" | "summary"
+    host,
+    sel: msg.text.substring(0, 80),
+    selChars: msg.text.length,
+    selWords: countWords(msg.text),
+    ctxChars: (msg.context || "").length,
+    promptChars: prompt.length,
+  };
 }
 
 // --- Text-to-speech (Google Translate) ---
@@ -570,30 +667,39 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((msg) => {
     if (msg.action !== "translate") return;
+    const receivedAt = Date.now();
 
-    let prompt, schema;
+    let prompt, schema, kind;
     const url = (msg.url || "").substring(0, 200);
     if (msg.isSingleWord) {
       prompt = buildWordPrompt(msg.text, msg.context, url);
       schema = WORD_SCHEMA;
+      kind = "word";
     } else if (countWords(msg.text) > 100) {
       prompt = buildSummaryPrompt(msg.text);
       schema = TRANSLATE_SCHEMA;
+      kind = "summary";
     } else {
       prompt = buildRefPrompt(msg.text, msg.context, url);
       schema = REF_SCHEMA;
+      kind = "ref";
     }
+    const entry = usageEntry(msg, kind, prompt);
 
     // Opus runs on demand for a lookup already answered once, so a failure
     // (host not installed, CLI logged out) is reported instead of retried.
     if (msg.opus) {
-      callOpusCli(prompt, schema).then(
+      const meta = {};
+      entry.model = "Opus CLI";
+      callOpusCli(prompt, schema, meta).then(
         (result) => {
+          logUsage({ ...entry, outcome: "ok", ms: Date.now() - receivedAt, ...tokens(meta) });
           try {
-            port.postMessage({ type: "done", result, model: "Opus" });
+            port.postMessage({ type: "done", result, model: "Opus CLI" });
           } catch {}
         },
         (err) => {
+          logUsage({ ...entry, outcome: "error", ms: Date.now() - receivedAt, error: err.message.substring(0, 200) });
           try {
             port.postMessage({ type: "error", error: err.message });
           } catch {}
@@ -605,20 +711,34 @@ chrome.runtime.onConnect.addListener((port) => {
     (async () => {
       // Read before the call, so a settings change mid-request can't mislabel it.
       const model = await modelLabel();
+      entry.model = model;
       let delay = RETRY_INITIAL_DELAY_MS;
+      let attempts = 0;
+      let lastError = null;
       while (!cancelled) {
+        attempts++;
         try {
-          const result = await callModel(prompt, schema, (partial) => {
-            try {
-              port.postMessage({ type: "chunk", text: partial });
-            } catch {}
-          });
+          const meta = { receivedAt, timing: msg.sentAt ? { received: receivedAt - msg.sentAt } : {} };
+          const result = await callModel(
+            prompt,
+            schema,
+            (partial) => {
+              try {
+                port.postMessage({ type: "chunk", text: partial });
+              } catch {}
+            },
+            meta
+          );
+          // "Opus fast" only when the API confirms it ran in fast mode.
+          const label = meta.speed === "fast" ? `${model} fast` : model;
+          logUsage({ ...entry, model: label, outcome: "ok", ms: Date.now() - receivedAt, attempts, ...tokens(meta) });
           try {
-            port.postMessage({ type: "done", result, model });
+            port.postMessage({ type: "done", result, model: label, timing: meta.timing });
           } catch {}
           return;
         } catch (err) {
-          if (cancelled) return;
+          lastError = err.message.substring(0, 200);
+          if (cancelled) break;
           try {
             port.postMessage({
               type: "retry",
@@ -630,6 +750,9 @@ chrome.runtime.onConnect.addListener((port) => {
           delay = Math.min(delay * RETRY_BACKOFF_FACTOR, RETRY_MAX_DELAY_MS);
         }
       }
+      // Popup closed before an answer arrived — still worth knowing about
+      // (e.g. a huge selection that kept failing or took too long).
+      logUsage({ ...entry, outcome: "cancelled", ms: Date.now() - receivedAt, attempts, error: lastError });
     })();
   });
 });

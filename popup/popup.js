@@ -117,3 +117,86 @@ saveBtn.addEventListener("click", () => {
     }
   );
 });
+
+// --- Usage log (written by background.js logUsage) ---
+
+const usageStatsEl = document.getElementById("usage-stats");
+const usageExportBtn = document.getElementById("usage-export");
+const usageClearBtn = document.getElementById("usage-clear");
+
+function percentile(sorted, p) {
+  if (sorted.length === 0) return "–";
+  return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
+}
+
+function spread(values) {
+  const v = values.filter((x) => typeof x === "number").sort((a, b) => a - b);
+  if (v.length === 0) return "–";
+  return `p50 ${percentile(v, 50)} · p90 ${percentile(v, 90)} · p99 ${percentile(v, 99)} · max ${v[v.length - 1]}`;
+}
+
+// Share of lookups that did not end in an answer, per selection-size bucket —
+// where that climbs is a natural place for the selection limit.
+function failureBySize(log) {
+  const buckets = [100, 500, 2000, 8000, Infinity];
+  const lines = [];
+  let lo = 0;
+  for (const hi of buckets) {
+    const inBucket = log.filter((e) => e.selChars >= lo && e.selChars < hi);
+    if (inBucket.length) {
+      const bad = inBucket.filter((e) => e.outcome !== "ok").length;
+      lines.push(`  <${hi === Infinity ? "∞" : hi} chars: ${inBucket.length} lookups, ${bad} not answered`);
+    }
+    lo = hi;
+  }
+  return lines.join("\n");
+}
+
+function renderUsage(log) {
+  if (log.length === 0) {
+    usageStatsEl.textContent = "No lookups logged yet.";
+    return;
+  }
+  const main = log.filter((e) => e.model !== "Opus CLI");
+  const counts = {};
+  for (const e of main) counts[e.outcome] = (counts[e.outcome] || 0) + 1;
+  usageStatsEl.textContent = [
+    `${log.length} entries since ${log[0].t.slice(0, 10)}`,
+    `outcomes: ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(", ")}`,
+    `selection chars: ${spread(main.map((e) => e.selChars))}`,
+    `selection words: ${spread(main.map((e) => e.selWords))}`,
+    `input tokens: ${spread(main.map((e) => e.inTok))}`,
+    `output tokens: ${spread(main.map((e) => e.outTok))}`,
+    failureBySize(main),
+  ].join("\n");
+}
+
+chrome.storage.local.get("usageLog", ({ usageLog = [] }) => renderUsage(usageLog));
+
+usageExportBtn.addEventListener("click", async () => {
+  const { usageLog = [] } = await chrome.storage.local.get("usageLog");
+  const blob = new Blob([JSON.stringify(usageLog, null, 1)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `zehntage-usage-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+// Two clicks instead of confirm(): a native dialog can close the popup.
+let clearArmed = false;
+usageClearBtn.addEventListener("click", async () => {
+  if (!clearArmed) {
+    clearArmed = true;
+    usageClearBtn.textContent = "Really clear?";
+    setTimeout(() => {
+      clearArmed = false;
+      usageClearBtn.textContent = "Clear";
+    }, 3000);
+    return;
+  }
+  await chrome.storage.local.remove("usageLog");
+  renderUsage([]);
+  usageClearBtn.textContent = "Clear";
+  clearArmed = false;
+});
