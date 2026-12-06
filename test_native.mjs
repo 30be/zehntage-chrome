@@ -102,8 +102,14 @@ provider = 'gemini';
 assert.equal(await context.modelLabel(), 'Gemini');
 const content = fs.readFileSync('content.js', 'utf8');
 vm.runInContext(content.match(/function hasKeyForProvider\(provider, keys\) \{[\s\S]*?\n\}/)[0], context);
+context.isMobile = () => false;
 assert.equal(context.hasKeyForProvider('codex', {}), true);
+assert.equal(context.hasKeyForProvider('claude-cli', {}), true);
 assert.equal(context.hasKeyForProvider('gemini', {}), false);
+context.isMobile = () => true; // phone: CLI routes need a fallback API key
+assert.equal(context.hasKeyForProvider('claude-cli', {}), false);
+assert.equal(context.hasKeyForProvider('claude-cli', {apiKey: 'k'}), true);
+context.isMobile = () => false;
 console.log('Default routing, schema conversion, labels and API-key gating passed.');
 
 provider = undefined;

@@ -490,8 +490,20 @@ async function callCodexCli(prompt, schema, onChunk, meta = {}) {
 }
 
 // Short name of the model that answers lookups, shown next to the timing.
+// Android (Firefox) has no native host, so the CLI routes (Claude Code,
+// Codex) can't run there: use the best API model that has a key instead —
+// Gemini, then Groq, then the Anthropic API.
+const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+async function effectiveProvider() {
+  const s = await chrome.storage.local.get(["provider", "apiKey", "groqApiKey", "claudeApiKey"]);
+  const provider = s.provider || "claude";
+  if (!IS_ANDROID || (provider !== "claude-cli" && provider !== "codex")) return provider;
+  return s.apiKey ? "gemini" : s.groqApiKey ? "groq" : s.claudeApiKey ? "claude" : "gemini";
+}
+
 async function modelLabel() {
-  const { provider, groqModel, claudeModel, cliModel } = await chrome.storage.local.get(["provider", "groqModel", "claudeModel", "cliModel"]);
+  const { groqModel, claudeModel, cliModel } = await chrome.storage.local.get(["groqModel", "claudeModel", "cliModel"]);
+  const provider = await effectiveProvider();
   if (provider === "codex") return "Sol 6.1 (Codex exec)";
   // "Opus CLI" also counts as Opus for content.js isOpusLabel.
   if (provider === "claude-cli") return { sonnet: "Sonnet CLI", opus: "Opus CLI" }[cliModel] || "Haiku CLI";
@@ -514,7 +526,7 @@ async function modelLabel() {
 // meta, if given, collects facts about the run (meta.usage tokens, meta.speed
 // for Claude).
 async function callModel(prompt, schema, onChunk, meta) {
-  const { provider } = await chrome.storage.local.get("provider");
+  const provider = await effectiveProvider();
   if (provider === "groq") return callGroq(prompt, schema, onChunk, meta);
   if (provider === "claude-cli") return callClaudeCli(prompt, schema, onChunk, meta);
   if (!provider || provider === "claude") return callClaude(prompt, schema, onChunk, meta);
@@ -945,6 +957,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "getWords") {
     loadWords()
       .then((words) => sendResponse({ ok: true, words }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  // content.css for the popup's shadow root (content scripts can't read
+  // extension files without exposing them to every page).
+  if (msg.action === "popupCss") {
+    fetch(chrome.runtime.getURL("content.css"))
+      .then((r) => r.text())
+      .then((css) => sendResponse({ ok: true, css }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }

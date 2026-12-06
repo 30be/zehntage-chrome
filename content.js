@@ -1,4 +1,27 @@
+// The popup is a <zehntage-root> host with a closed shadow root, so the page's
+// own CSS (button / svg / font rules) can't restyle it. `popup` is the host —
+// for positioning, removal and "was this click inside?" (events from inside a
+// shadow root are retargeted to the host). `popupRoot` is the .zehntage-popup
+// box inside, which every query and handler works on.
 let popup = null;
+let popupRoot = null;
+// content.css, fetched by the background once, for the shadow roots.
+let popupCss = "";
+const popupStyles = new Set();
+chrome.runtime.sendMessage({ action: "popupCss" }, (r) => {
+  if (chrome.runtime.lastError || !r || !r.ok) return;
+  popupCss = r.css + POPUP_CSS_EXTRA;
+  for (const el of popupStyles) el.textContent = popupCss;
+});
+const POPUP_CSS_EXTRA = `
+:host { all: initial; }
+.zehntage-popup:not(.zehntage-popup--sheet) { position: static; }
+`;
+// In a subframe the popup is drawn by the top frame (over the whole page, not
+// squeezed into the iframe): selections, dismissals and keys are posted up.
+const IN_FRAME = window.top !== window;
+// This frame asked the top frame to show a popup that may still be open.
+let remotePopupOpen = false;
 // The port for an in-flight translate request, if any — so closing the
 // popup can tell the background script to stop retrying.
 let activeTranslatePort = null;
@@ -41,7 +64,11 @@ function isMobile() {
 
 // Which stored key gates the currently selected provider.
 function hasKeyForProvider(provider, keys) {
-  if (provider === "codex" || provider === "claude-cli") return true; // CLI logins, no key
+  // CLI logins need no key — but only on desktop; on a phone the background
+  // falls back to whichever API model has a key.
+  if (provider === "codex" || provider === "claude-cli") {
+    return !isMobile() || !!(keys.apiKey || keys.groqApiKey || keys.claudeApiKey);
+  }
   if (provider === "groq") return !!keys.groqApiKey;
   if (provider === "claude") return !!keys.claudeApiKey;
   if (provider === "cerebras") return !!keys.cerebrasApiKey;
@@ -88,7 +115,9 @@ function removePopup() {
   }
   if (popup) {
     popup.remove();
+    popupStyles.clear();
     popup = null;
+    popupRoot = null;
   }
 }
 
@@ -97,13 +126,23 @@ function createPopup(rect, html) {
   lastRect = rect;
   const mobile = isMobile();
 
-  popup = document.createElement("div");
-  popup.className = "zehntage-popup";
+  popup = document.createElement("zehntage-root");
+  // max-content: keep the natural width near the right edge (and get moved
+  // left below) instead of shrinking into the space that is left.
+  popup.style.cssText = "all: initial; position: absolute; top: 0; left: 0; z-index: 2147483647; width: max-content;";
+  const shadow = popup.attachShadow({ mode: "closed" });
+  const style = document.createElement("style");
+  style.textContent = popupCss;
+  popupStyles.add(style);
+  shadow.appendChild(style);
+  popupRoot = document.createElement("div");
+  popupRoot.className = "zehntage-popup";
+  shadow.appendChild(popupRoot);
 
   if (mobile) {
     // Bottom sheet: a grip, a settings gear, and a close button on top.
-    popup.classList.add("zehntage-popup--sheet");
-    popup.innerHTML =
+    popupRoot.classList.add("zehntage-popup--sheet");
+    popupRoot.innerHTML =
       '<div class="zehntage-sheet-header">' +
       '<span class="zehntage-header-actions">' +
       '<button class="zehntage-gear" title="Settings" aria-label="Settings">⚙</button>' +
@@ -111,20 +150,20 @@ function createPopup(rect, html) {
       "</span></div>" +
       html;
   } else {
-    popup.innerHTML = html;
+    popupRoot.innerHTML = html;
   }
 
-  document.body.appendChild(popup);
+  (document.body || document.documentElement).appendChild(popup);
 
   if (mobile) {
-    const gear = popup.querySelector(".zehntage-gear");
+    const gear = popupRoot.querySelector(".zehntage-gear");
     if (gear) {
       gear.addEventListener("click", (e) => {
         e.stopPropagation();
         showSettings(lastRect);
       });
     }
-    const closeX = popup.querySelector(".zehntage-close-x");
+    const closeX = popupRoot.querySelector(".zehntage-close-x");
     if (closeX) {
       closeX.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -132,7 +171,7 @@ function createPopup(rect, html) {
         removePopup();
       });
     }
-    return popup; // sheet is anchored by CSS — no inline positioning needed
+    return popupRoot; // sheet is anchored by CSS — no inline positioning needed
   }
 
   const top = rect.bottom + window.scrollY + 6;
@@ -149,7 +188,7 @@ function createPopup(rect, html) {
     }
   });
 
-  return popup;
+  return popupRoot;
 }
 
 const SPEAKER_ICON =
@@ -1373,31 +1412,87 @@ function shouldRender(myGen, currentSeq) {
 // Run a lookup for the current selection and render the result. Shared by the
 // desktop (mouseup) and mobile (selectionchange) triggers.
 async function lookupSelection() {
-  // Measured from the moment a selection is acted on to the moment the full
-  // answer is rendered — shown next to the result so slow responses are visible.
-  const startTime = performance.now();
-  const elapsedNow = () => formatElapsed(performance.now() - startTime);
-
   const sel = window.getSelection();
   const text = sel.toString().trim();
 
   // No real, non-collapsed selection → nothing to translate.
   if (!text || sel.rangeCount === 0 || sel.getRangeAt(0).collapsed) {
-    removePopup();
+    if (IN_FRAME) dismissRemote();
+    else removePopup();
     return;
   }
 
-  // A new selection supersedes any earlier in-flight lookup: tag this one so
-  // a slow/out-of-order response from a previous selection can't overwrite it.
-  const myGen = ++requestSeq;
-
   const range = sel.getRangeAt(0);
-  const rect = range.getBoundingClientRect();
+  const r = range.getBoundingClientRect();
+  const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
   const isSingleWord = /^\S+$/.test(text);
 
   // Get surrounding context
   const container = findBlockAncestor(range.commonAncestorContainer);
   const context = (container.textContent || "").substring(0, 500);
+
+  if (IN_FRAME) {
+    remotePopupOpen = true;
+    postUp({ type: "lookup", text, context, isSingleWord, rect, url: pageUrl().substring(0, 200) });
+    return;
+  }
+  return runLookup({ text, context, isSingleWord, rect });
+}
+
+// --- Subframes: the top frame shows the popup ---
+// Each frame forwards to its parent; the parent finds the <iframe> the message
+// came from, shifts the rect by that iframe's position, and passes it on until
+// the top frame, which runs the lookup over the whole page.
+
+function postUp(msg) {
+  window.parent.postMessage({ zehntage: 1, ...msg }, "*");
+}
+
+function dismissRemote() {
+  if (!remotePopupOpen) return;
+  remotePopupOpen = false;
+  postUp({ type: "dismiss" });
+}
+
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (!d || d.zehntage !== 1 || e.source === window) return;
+  // Only messages from one of this document's own frames.
+  const frame = [...document.querySelectorAll("iframe, frame")].find((f) => f.contentWindow === e.source);
+  if (!frame) return;
+  const msg = { ...d };
+  if (d.type === "lookup" && d.rect) {
+    const fr = frame.getBoundingClientRect();
+    const dx = fr.left + frame.clientLeft;
+    const dy = fr.top + frame.clientTop;
+    msg.rect = { ...d.rect, left: d.rect.left + dx, right: d.rect.right + dx, top: d.rect.top + dy, bottom: d.rect.bottom + dy };
+  }
+  if (IN_FRAME) {
+    if (d.type === "lookup") remotePopupOpen = true;
+    else if (d.type === "dismiss") remotePopupOpen = false;
+    window.parent.postMessage(msg, "*");
+    return;
+  }
+  if (d.type === "lookup" && typeof d.text === "string" && d.text) {
+    runLookup({ text: d.text.slice(0, 5000), context: String(d.context || "").slice(0, 500), isSingleWord: !!d.isSingleWord, rect: msg.rect, url: d.url });
+  } else if (d.type === "dismiss") {
+    requestSeq++;
+    removePopup();
+  } else if (d.type === "key" && d.key === "o") {
+    const btn = popupRoot && popupRoot.querySelector(".btn-opus:not(:disabled)");
+    if (btn) btn.click();
+  }
+});
+
+async function runLookup({ text, context, isSingleWord, rect, url }) {
+  // Measured from the moment a selection is acted on to the moment the full
+  // answer is rendered — shown next to the result so slow responses are visible.
+  const startTime = performance.now();
+  const elapsedNow = () => formatElapsed(performance.now() - startTime);
+
+  // A new selection supersedes any earlier in-flight lookup: tag this one so
+  // a slow/out-of-order response from a previous selection can't overwrite it.
+  const myGen = ++requestSeq;
 
   // No key yet → show the settings sheet instead of a guaranteed failure.
   if (!apiKeyPresent) {
@@ -1495,7 +1590,7 @@ async function lookupSelection() {
         action: "translate",
         text,
         context,
-        url: pageUrl().substring(0, 200),
+        url: (url || pageUrl()).substring(0, 200),
         isSingleWord,
         startedAt: Date.now() - Math.round(performance.now() - startTime),
         sentAt: Date.now(), // epoch: comparable across page and service worker
@@ -1507,7 +1602,7 @@ async function lookupSelection() {
       // its own request.
       showLoading(rect);
       activeTranslatePort = port;
-      loadingEl = popup ? popup.querySelector(".zehntage-loading") : null;
+      loadingEl = popupRoot ? popupRoot.querySelector(".zehntage-loading") : null;
       pageTiming.popup = pageMs();
     });
     pageTiming.done = pageMs();
@@ -1569,6 +1664,7 @@ document.addEventListener("mouseup", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (IN_FRAME) dismissRemote();
     requestSeq++;
     removePopup();
   }
@@ -1581,9 +1677,16 @@ window.addEventListener(
   "keydown",
   (e) => {
     if (e.key !== "o" || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
-    const t = e.target;
+    // The real target, also inside our shadow root (e.target is the host there).
+    const t = e.composedPath ? e.composedPath()[0] : e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-    const btn = popup && popup.querySelector(".btn-opus:not(:disabled)");
+    if (IN_FRAME && remotePopupOpen) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      postUp({ type: "key", key: "o" });
+      return;
+    }
+    const btn = popupRoot && popupRoot.querySelector(".btn-opus:not(:disabled)");
     if (!btn) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -1601,6 +1704,10 @@ document.addEventListener("mousedown", (e) => {
     requestSeq++; // invalidate any in-flight lookup so it can't re-open the popup
     removePopup();
     dismissedByMousedown = true;
+  } else if (IN_FRAME && remotePopupOpen) {
+    // A click in this frame closes the popup the top frame is showing.
+    dismissRemote();
+    dismissedByMousedown = true;
   }
 });
 
@@ -1615,7 +1722,7 @@ document.addEventListener("selectionchange", () => {
   clearTimeout(selChangeTimer);
   selChangeTimer = setTimeout(() => {
     // Don't clobber a settings sheet the user is currently filling in.
-    if (popup && popup.querySelector(".zehntage-save")) return;
+    if (popupRoot && popupRoot.querySelector(".zehntage-save")) return;
     if (window.getSelection().toString().trim()) lookupSelection();
   }, 400);
 });
