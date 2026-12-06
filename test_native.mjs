@@ -115,7 +115,7 @@ assert(defaultCalled, 'unset provider uses Opus API');
 assert.equal(context.claudeReasoningParams('claude-opus-5-5').speed, 'fast');
 vm.runInContext(content.match(/function formatElapsed\(ms\) \{[\s\S]*?\n\}/)[0], context);
 assert.equal(context.formatElapsed(2000), '2.00s');
-assert.equal(context.formatElapsed(2001), '2.00s · slow (>2s)');
+assert.equal(context.formatElapsed(2501), '2.50s');
 vm.runInContext(background.slice(background.indexOf('const USAGE_LOG_MAX'), background.indexOf('function usageEntry')), context);
 let storedLog;
 context.chrome.storage.local.get = async () => ({usageLog:[]});

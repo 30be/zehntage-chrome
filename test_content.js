@@ -186,8 +186,8 @@ test("partial JSON: no object yet → nothing", () => {
 // --- Converter widget (real code from content.js's "Answer extras" section) ---
 
 const extrasSection = src.slice(src.indexOf("// --- Answer extras:"), src.indexOf("function money("));
-const { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets } = new Function(
-  extrasSection + "\nreturn { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets };"
+const { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets, convertSize, convertCook, parseFraction } = new Function(
+  extrasSection + "\nreturn { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets, convertSize, convertCook, parseFraction };"
 )();
 
 test("widget: time with explicit date, PT → Germany across midnight", () => {
@@ -280,6 +280,34 @@ test("local widgets: recognized without the model", () => {
   assertEqual(types("24/7"), "", "24/7 is not arithmetic");
   assertEqual(types("030-1234567"), "", "phone number is not arithmetic");
   assertEqual(types("Handschuh"), "", "plain word");
+});
+
+test("sizes and cooking", () => {
+  assertEqual(JSON.stringify(convertSize("shoe-men", "US", 10)), '[["EU",43],["UK",9]]', "men's US 10");
+  assertEqual(JSON.stringify(convertSize("shoe-women", "EU", 39)), '[["UK",5.5],["US",7.5]]', "women's EU 39");
+  assertEqual(JSON.stringify(convertSize("dress", "US", 8)), '[["EU",38],["UK",10]]', "dress US 8");
+  assertEqual(Math.round(convertCook(2, "cup", "flour")[0][0]), 250, "2 cups flour = 250 g");
+  assertEqual(Math.round(convertCook(1, "stick", "butter")[0][0]), 113, "stick of butter");
+  assertEqual(convertCook(1, "cup", "unobtainium")[0][1], "ml", "unknown ingredient → ml only");
+  assertEqual(parseFraction("1 1/2"), 1.5, "mixed fraction");
+  assertEqual(parseFraction("¾"), 0.75, "unicode fraction");
+  assertEqual(parseWidget("cook|1 1/2|cup|brown sugar").amount, 1.5, "cook widget");
+  assertEqual(parseWidget("size|shoe-men|us|10").system, "US", "size widget");
+});
+
+test("code, media and phone widgets", () => {
+  assertEqual(JSON.stringify(localWidgets("npm install --save-dev @types/node")[0]), '{"type":"package","registry":"npm","name":"@types/node"}', "npm install");
+  assertEqual(localWidgets("pip install -U requests")[0].name, "requests", "pip install");
+  assertEqual(localWidgets("cargo add serde")[0].registry, "crates", "cargo add");
+  assertEqual(localWidgets("https://github.com/denoland/deno/issues/1")[0].repo, "denoland/deno", "GitHub URL");
+  const ph = localWidgets("+49 30 1234567")[0];
+  assertEqual(ph.country + "|" + ph.zone, "Germany|Europe/Berlin", "German phone");
+  assertEqual(localWidgets("+380 44 123 4567")[0].country, "Ukraine", "3-digit code");
+  assertEqual(parseWidget("movie|Dune: Part Two|2024").year, "2024", "movie");
+  assertEqual(parseWidget("series|Severance|2022").media, "series", "series");
+  assertEqual(parseWidget("book|Dune|Frank Herbert").author, "Frank Herbert", "book");
+  assertEqual(parseWidget("package|pypi|requests").registry, "pypi", "package");
+  assertEqual(parseWidget("package|maven|x"), null, "unknown registry");
 });
 
 // --- Summary ---

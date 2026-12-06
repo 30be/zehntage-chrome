@@ -29,7 +29,7 @@ let apiKeyPresent = false;
 let lastRect = null;
 
 function formatElapsed(ms) {
-  return `${(ms / 1000).toFixed(2)}s${ms > 2000 ? " · slow (>2s)" : ""}`;
+  return `${(ms / 1000).toFixed(2)}s`;
 }
 
 // Phones/tablets: coarse pointer, no hover. Drives the bottom-sheet UI and a
@@ -184,13 +184,14 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   if (notes) {
     html += `<div class="notes">${escapeHtml(notes)}</div>`;
   }
+  // Below the streamed text, in this order: links, cards, stats.
+  const dict = dictionaryLinks(word, lang, isSingleWord, article);
+  if (dict) html += `<div class="zehntage-dict">${dict}</div>`;
   // Instant cards from the selection itself first, then the model's.
   const widgets = localWidgets(word);
   const modelWidget = parseWidget(extra.widget);
   if (modelWidget && !widgets.some((w) => w.type === modelWidget.type)) widgets.push(modelWidget);
   for (const w of widgets) html += `<div class="zehntage-widget">${widgetHtml(w)}</div>`;
-  const dict = dictionaryLinks(word, lang, isSingleWord, article);
-  if (dict) html += `<div class="zehntage-dict">${dict}</div>`;
   if (elapsed) {
     const label = model ? `${elapsed} · ${model}` : elapsed;
     const title = timingTitle ? ` title="${escapeAttr(timingTitle)}"` : "";
@@ -641,8 +642,92 @@ function parseWidget(raw, now = Date.now()) {
   if (parts[0] === "abbr" && parts.length === 2 && parts[1]) {
     return { type: "abbr", full: parts[1] };
   }
+  if (parts[0] === "repo" && parts.length === 2 && /^[\w.-]+\/[\w.-]+$/.test(parts[1])) {
+    return { type: "repo", repo: parts[1] };
+  }
+  if (parts[0] === "package" && parts.length === 3 && ["npm", "pypi", "crates"].includes(parts[1]) && /^(@[\w.-]+\/)?[\w.-]+$/.test(parts[2])) {
+    return { type: "package", registry: parts[1], name: parts[2] };
+  }
+  if ((parts[0] === "movie" || parts[0] === "series") && parts.length >= 2 && parts[1]) {
+    return { type: "media", media: parts[0], title: parts[1], year: /^\d{4}$/.test(parts[2] || "") ? parts[2] : "" };
+  }
+  if (parts[0] === "book" && parts.length >= 2 && parts[1]) {
+    return { type: "book", title: parts[1], author: parts[2] || "" };
+  }
+  if (parts[0] === "game" && parts.length === 2 && parts[1]) {
+    return { type: "game", title: parts[1] };
+  }
+  if (parts[0] === "size" && parts.length === 4 && SIZE_KINDS[parts[1]] && ["US", "UK", "EU"].includes(parts[2].toUpperCase())) {
+    const size = parseAmount(parts[3]);
+    return size === null ? null : { type: "size", kind: parts[1], system: parts[2].toUpperCase(), size };
+  }
+  if (parts[0] === "cook" && parts.length === 4 && COOK_UNITS[parts[2].toLowerCase()]) {
+    const amount = parseFraction(parts[1]);
+    return amount === null ? null : { type: "cook", amount, unit: parts[2].toLowerCase(), ingredient: parts[3].toLowerCase() };
+  }
   return null;
 }
+
+// "1 1/2", "3/4", "½", "2.5" → number.
+function parseFraction(s) {
+  const t = String(s).replace("½", " 1/2").replace("¼", " 1/4").replace("¾", " 3/4").replace("⅓", " 1/3").replace("⅔", " 2/3").trim();
+  const m = /^(\d+(?:[.,]\d+)?)?(?:\s*(\d+)\/(\d+))?$/.exec(t);
+  if (!m || (!m[1] && !m[2])) return null;
+  return (m[1] ? Number(m[1].replace(",", ".")) : 0) + (m[2] ? +m[2] / +m[3] : 0);
+}
+
+// --- Sizes: everything via a common scale per kind ---
+// Shoes go through UK size: men UK = US − 1, women UK = US − 2, and
+// EU ≈ 1.27 × UK + 31.8 (UK 8 = EU 42). Dresses: EU = US + 30 = UK + 28.
+// Men's jackets: EU = US + 10 = UK + 10.
+const SIZE_KINDS = {
+  "shoe-men": { label: "Men's shoes", toBase: { US: (x) => x - 1, UK: (x) => x, EU: (x) => (x - 31.8) / 1.27 }, from: { US: (b) => b + 1, UK: (b) => b, EU: (b) => 1.27 * b + 31.8 }, step: 0.5 },
+  "shoe-women": { label: "Women's shoes", toBase: { US: (x) => x - 2, UK: (x) => x, EU: (x) => (x - 31.8) / 1.27 }, from: { US: (b) => b + 2, UK: (b) => b, EU: (b) => 1.27 * b + 31.8 }, step: 0.5 },
+  dress: { label: "Women's clothing", toBase: { US: (x) => x, UK: (x) => x - 2, EU: (x) => x - 30 }, from: { US: (b) => b, UK: (b) => b + 2, EU: (b) => b + 30 }, step: 2 },
+  jacket: { label: "Men's jackets", toBase: { US: (x) => x, UK: (x) => x, EU: (x) => x - 10 }, from: { US: (b) => b, UK: (b) => b, EU: (b) => b + 10 }, step: 1 },
+};
+
+function convertSize(kind, system, size) {
+  const k = SIZE_KINDS[kind];
+  const base = k.toBase[system](size);
+  return ["EU", "UK", "US"].filter((s) => s !== system).map((s) => [s, Math.round(k.from[s](base) / k.step) * k.step]);
+}
+
+// --- Cooking: volume units → grams via typical densities (g per cup) ---
+const COOK_UNITS = { cup: 236.6, tbsp: 14.79, tsp: 4.93, oz: 29.57, stick: 118.3 };
+const G_PER_CUP = {
+  flour: 125, "all-purpose flour": 125, "bread flour": 130, "whole wheat flour": 120, sugar: 200, "granulated sugar": 200,
+  "brown sugar": 220, "powdered sugar": 120, "icing sugar": 120, butter: 227, rice: 185, oats: 90, "rolled oats": 90,
+  "cocoa powder": 85, cocoa: 85, honey: 340, "maple syrup": 315, oil: 218, "olive oil": 216, milk: 245, water: 237,
+  cream: 240, yogurt: 245, "chocolate chips": 170, nuts: 140, almonds: 140, walnuts: 120, raisins: 150, salt: 290,
+  cornstarch: 128, "baking powder": 220, "baking soda": 220, cheese: 113, "grated cheese": 100, breadcrumbs: 108,
+};
+
+function convertCook(amount, unit, ingredient) {
+  const ml = amount * COOK_UNITS[unit];
+  const rows = [[ml, "ml"]];
+  const name = ingredient.replace(/^(cups?|tbsp|tsp) of /, "");
+  const key = Object.keys(G_PER_CUP).sort((a, b) => b.length - a.length).find((k) => name.includes(k));
+  if (unit === "stick" && /butter/.test(name)) rows.unshift([amount * 113, "g"]);
+  else if (unit === "oz" && !key) rows.unshift([amount * 28.35, "g (weight oz)"]);
+  else if (key) rows.unshift([(ml / 236.6) * G_PER_CUP[key], "g"]);
+  return rows;
+}
+
+// Country calling codes → [country, zone] for "what time is it there".
+const DIAL_CODES = {
+  1: ["USA / Canada", "America/New_York"], 7: ["Russia", "Europe/Moscow"], 20: ["Egypt", "Africa/Cairo"], 30: ["Greece", "Europe/Athens"],
+  31: ["Netherlands", "Europe/Amsterdam"], 32: ["Belgium", "Europe/Brussels"], 33: ["France", "Europe/Paris"], 34: ["Spain", "Europe/Madrid"],
+  36: ["Hungary", "Europe/Budapest"], 39: ["Italy", "Europe/Rome"], 40: ["Romania", "Europe/Bucharest"], 41: ["Switzerland", "Europe/Zurich"],
+  43: ["Austria", "Europe/Vienna"], 44: ["United Kingdom", "Europe/London"], 45: ["Denmark", "Europe/Copenhagen"], 46: ["Sweden", "Europe/Stockholm"],
+  47: ["Norway", "Europe/Oslo"], 48: ["Poland", "Europe/Warsaw"], 49: ["Germany", "Europe/Berlin"], 52: ["Mexico", "America/Mexico_City"],
+  55: ["Brazil", "America/Sao_Paulo"], 61: ["Australia", "Australia/Sydney"], 62: ["Indonesia", "Asia/Jakarta"], 65: ["Singapore", "Asia/Singapore"],
+  66: ["Thailand", "Asia/Bangkok"], 81: ["Japan", "Asia/Tokyo"], 82: ["South Korea", "Asia/Seoul"], 84: ["Vietnam", "Asia/Ho_Chi_Minh"],
+  86: ["China", "Asia/Shanghai"], 90: ["Turkey", "Europe/Istanbul"], 91: ["India", "Asia/Kolkata"], 351: ["Portugal", "Europe/Lisbon"],
+  353: ["Ireland", "Europe/Dublin"], 358: ["Finland", "Europe/Helsinki"], 371: ["Latvia", "Europe/Riga"], 372: ["Estonia", "Europe/Tallinn"],
+  375: ["Belarus", "Europe/Minsk"], 380: ["Ukraine", "Europe/Kyiv"], 420: ["Czechia", "Europe/Prague"], 421: ["Slovakia", "Europe/Bratislava"],
+  852: ["Hong Kong", "Asia/Hong_Kong"], 886: ["Taiwan", "Asia/Taipei"], 971: ["UAE", "Asia/Dubai"], 972: ["Israel", "Asia/Jerusalem"],
+};
 
 // --- Arithmetic without eval: + - * / ^ %, parentheses, unary minus ---
 // "1,500" is a thousands separator, "2,5" a German decimal comma. null when
@@ -782,6 +867,21 @@ function localWidgets(raw) {
   }
   if ((m = /^CVE-(\d{4})-(\d{4,})$/i.exec(t))) {
     out.push({ type: "link", icon: "🛡️", title: t.toUpperCase(), sub: "NVD vulnerability entry", url: `https://nvd.nist.gov/vuln/detail/${t.toUpperCase()}` });
+  }
+  if ((m = /^(?:npm\s+(?:i|install|add)|yarn\s+add|pnpm\s+(?:add|i|install)|bun\s+add)\s+(?:-[-\w]+\s+)*((?:@[\w.-]+\/)?[\w.-]+)/.exec(t))) {
+    out.push({ type: "package", registry: "npm", name: m[1].replace(/@[\d^~.x*]+$/, "") });
+  } else if ((m = /^(?:pip3?|uv\s+pip|uv|poetry|pipx)\s+(?:install|add)\s+(?:-[-\w]+\s+)*([\w.-]+)/.exec(t))) {
+    out.push({ type: "package", registry: "pypi", name: m[1] });
+  } else if ((m = /^cargo\s+(?:add|install)\s+(?:-[-\w]+\s+)*([\w-]+)/.exec(t))) {
+    out.push({ type: "package", registry: "crates", name: m[1] });
+  }
+  if ((m = /^(?:https?:\/\/)?github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i.exec(t))) {
+    out.push({ type: "repo", repo: m[1] });
+  }
+  if ((m = /^(?:\+|00)(\d[\d\s\-/().]{6,20}\d)$/.exec(t))) {
+    const digits = m[1].replace(/\D/g, "");
+    const code = [3, 2, 1].map((n) => digits.slice(0, n)).find((c) => DIAL_CODES[c]);
+    if (code && digits.length >= 8 && digits.length <= 15) out.push({ type: "phone", number: "+" + digits, code, country: DIAL_CODES[code][0], zone: DIAL_CODES[code][1] });
   }
   if ((m = /^RFC\s*(\d{1,5})$/i.exec(t))) {
     out.push({ type: "link", icon: "📜", title: `RFC ${m[1]}`, sub: "rfc-editor.org", url: `https://www.rfc-editor.org/rfc/rfc${m[1]}` });
@@ -958,6 +1058,27 @@ function widgetHtml(w) {
   if (w.type === "color") {
     return card(`<span class="zehntage-swatch" style="background:${escapeAttr(w.css)}"></span>`, row(escapeHtml(w.css), "zehntage-widget-src"));
   }
+  if (w.type === "phone") {
+    const now = Date.now();
+    const when = new Intl.DateTimeFormat("en-GB", { timeZone: w.zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+    const many = w.code === "1" || w.code === "7" || w.code === "61" || w.code === "55" || w.code === "52" ? " (east)" : "";
+    return card("📞", row(`<a href="tel:${escapeAttr(w.number)}">${escapeHtml(w.number)}</a>`, "zehntage-widget-src") +
+      row(`${escapeHtml(w.country)} · now ${escapeHtml(when)}${many}`, "zehntage-widget-dim"));
+  }
+  if (w.type === "size") {
+    return card("👟", row(`${escapeHtml(SIZE_KINDS[w.kind].label)} ${escapeHtml(w.system)} ${escapeHtml(fmtNum(w.size))}`, "zehntage-widget-src") +
+      convertSize(w.kind, w.system, w.size).map(([sys, v]) => row(`${sys} ${escapeHtml(fmtNum(v))}`)).join("") +
+      row("approximate — brands differ", "zehntage-widget-dim"));
+  }
+  if (w.type === "cook") {
+    return card("🥣", row(`${escapeHtml(fmtNum(w.amount))} ${escapeHtml(w.unit)} ${escapeHtml(w.ingredient)}`, "zehntage-widget-src") +
+      convertCook(w.amount, w.unit, w.ingredient).map(([v, u]) => row(`≈ ${escapeHtml(fmtNum(v))} ${escapeHtml(u)}`)).join(""));
+  }
+  if (w.type === "repo" || w.type === "package" || w.type === "media" || w.type === "book" || w.type === "game") {
+    const icon = { repo: "🐙", package: "📦", media: w.media === "series" ? "📺" : "🎬", book: "📖", game: "🎮" }[w.type];
+    const title = { repo: w.repo, package: `${w.name} (${w.registry})`, media: w.title + (w.year ? ` (${w.year})` : ""), book: w.title, game: w.title }[w.type];
+    return card(icon, row(escapeHtml(title), "zehntage-widget-src") + '<div class="zehntage-widget-fill zehntage-widget-dim">loading…</div>');
+  }
   if (w.type === "iban") {
     const pretty = w.iban.replace(/(.{4})/g, "$1 ").trim();
     const bank = w.iban.startsWith("DE") ? ` · BLZ ${w.iban.slice(4, 12)}` : "";
@@ -997,13 +1118,46 @@ function extras(req) {
 
 // Money and stock rows need live data — filled in after the popup is drawn,
 // only while that same popup is still open.
+const compact = (n) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+const ago = (iso) => relDays(Math.round((Date.parse(iso) - Date.now()) / 864e5));
+const link = (url, label) => `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+
 async function fillWidget(el, w) {
-  if (w.type !== "money" && w.type !== "stock") return;
+  if (!["money", "stock", "repo", "package", "media", "book", "game"].includes(w.type)) return;
   const slot = el.querySelector(".zehntage-widget-fill");
   if (!slot) return;
   try {
     let html = "";
-    if (w.type === "money") {
+    const src = el.querySelector(".zehntage-widget-src span");
+    if (w.type === "repo") {
+      const r = await extras({ kind: "repo", repo: w.repo });
+      if (src) src.innerHTML = link(r.url, r.name);
+      html = (r.description ? row(escapeHtml(r.description)) : "") +
+        row(`★ ${escapeHtml(compact(r.stars))}${r.language ? " · " + escapeHtml(r.language) : ""}${r.license && r.license !== "NOASSERTION" ? " · " + escapeHtml(r.license) : ""} · pushed ${escapeHtml(ago(r.pushed))}${r.archived ? ' · <span class="zehntage-down">archived</span>' : ""}`, "zehntage-widget-dim");
+    } else if (w.type === "package") {
+      const p = await extras({ kind: "package", registry: w.registry, name: w.name });
+      if (src) src.innerHTML = link(p.url, `${p.name} ${p.version}`) + ` <span class="zehntage-widget-dim">${escapeHtml(w.registry)}</span>`;
+      html = (p.description ? row(escapeHtml(p.description)) : "") +
+        (p.downloads ? row(`${escapeHtml(compact(p.downloads))} downloads / ${escapeHtml(p.period)}`, "zehntage-widget-dim") : "");
+    } else if (w.type === "media") {
+      const m = await extras({ kind: "media", media: w.media, title: w.title, year: w.year });
+      if (src) src.innerHTML = link(m.wikipedia, m.title);
+      html = (m.description ? row(escapeHtml(m.description), "zehntage-widget-dim") : "") +
+        (m.scores.length ? row(m.scores.map((x) => `${escapeHtml(x.source)} <b>${escapeHtml(x.value)}</b>`).join(" · ")) : row("no review scores on Wikidata", "zehntage-widget-dim")) +
+        row([m.imdb && link(m.imdb, "IMDb"), m.letterboxd && link(m.letterboxd, "Letterboxd")].filter(Boolean).join(" · "));
+    } else if (w.type === "book") {
+      const b = await extras({ kind: "book", title: w.title, author: w.author });
+      if (src) src.innerHTML = link(b.url, b.title);
+      html = row(escapeHtml([b.author, b.year].filter(Boolean).join(", ")), "zehntage-widget-dim") +
+        row((b.rating ? `★ <b>${b.rating.toFixed(1)}</b>/5 <span class="zehntage-widget-dim">(${b.count} on Open Library)</span> · ` : "") + link(b.goodreads, "Goodreads"));
+    } else if (w.type === "game") {
+      const g = await extras({ kind: "game", title: w.title });
+      if (src) src.innerHTML = link(g.url, g.name);
+      const price = g.price
+        ? g.price.final === 0 ? "free" : money(g.price.final, g.price.currency) + (g.price.initial > g.price.final ? ` <span class="zehntage-up">−${Math.round(100 - (g.price.final / g.price.initial) * 100)}%</span>` : "")
+        : "";
+      html = row([price && `Steam ${price}`, g.metascore && `Metacritic <b>${escapeHtml(g.metascore)}</b>`].filter(Boolean).join(" · ") || "on Steam");
+    } else if (w.type === "money") {
       const { rates } = await extras({ kind: "fx", base: w.currency });
       html = FX_TARGETS.filter((c) => c !== w.currency && rates[c])
         .map((c) => `<div class="zehntage-widget-row"><span>≈ ${escapeHtml(money(w.amount * rates[c], c))}</span></div>`).join("");
@@ -1159,6 +1313,7 @@ function previewHtml(text, word, isSingleWord) {
   const article = ["der", "die", "das"].includes(fields.article) && open !== "article" ? fields.article : "";
   const display = elideMiddle(article ? `${article} ${word}` : word);
   let html = `<span class="word">${escapeHtml(display).replace(/\n/g, "<br>")}</span> → ${fmt("translation")}`;
+  if (typeof fields.forms === "string" && fields.forms) html += `<div class="zehntage-forms">${fmt("forms")}</div>`;
   if (typeof fields.notes === "string" && fields.notes) html += `<div class="notes">${fmt("notes")}</div>`;
   return `<div class="zehntage-preview">${html}</div>`;
 }

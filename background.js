@@ -29,15 +29,16 @@ const OPUS_HOST = "de.zehntage.opus";
 const WORD_SCHEMA = {
   type: "OBJECT",
   properties: {
+    // Display order — the answer streams in this order, so nothing jumps.
     article: { type: "STRING" },
     translation: { type: "STRING" },
+    forms: { type: "STRING" },
     notes: { type: "STRING" },
     context: { type: "STRING" },
     lang: { type: "STRING" },
-    forms: { type: "STRING" },
     widget: { type: "STRING" },
   },
-  required: ["article", "translation", "notes", "context", "lang", "forms", "widget"],
+  required: ["article", "translation", "forms", "notes", "context", "lang", "widget"],
 };
 
 const TRANSLATE_SCHEMA = {
@@ -536,10 +537,10 @@ function buildWordPrompt(word, context, url) {
 Provide seven fields:
 - article: if "${word}" is a German common noun, and the context is in German, return its definite article ("der", "die", or "das"). Otherwise return an *empty string*.
 - translation: "${word}" translated into Russian — or into English if the word is itself Russian. Expand abbreviations using the text. For Japanese words, append the pronunciation in brackets.
+- forms: for a German word, its key forms with short labels, based on the dictionary form: nouns "Gen. des Hauses · Pl. die Häuser", verbs "Prät. vollendete · Perf. hat vollendet", adjectives only if irregular ("Komp. besser · Sup. am besten"). Otherwise an *empty string*.
 - notes: If the studied word is a proper noun naming a real person, place, work, or brand, give a one-sentence encyclopedic abstract — who or what it is and what it is best known for (max ~30 words). Otherwise a short explanation (max ~25 words) that makes the word stick: when the translation loses nuance say what it actually means, and add a memory hook — a compound breakdown, a genuine cognate the learner already knows, a sound-alike, or a vivid image. Never leave this empty.
 - context: the single sentence from the text below that best shows the word in use, trimmed to just that sentence, with the studied word wrapped in <b></b>. If the text below has no usable sentence, invent a short natural one.
 - lang: the BCP-47 language code of "${word}" itself, i.e. the language it needs to be pronounced in (e.g. "de", "en", "ru", "ja") — not the language of the translation.
-- forms: for a German word, its key forms in German, short: nouns "des Hauses · die Häuser", verbs "vollendete · hat vollendet", adjectives only if irregular ("besser · am besten"). Otherwise an *empty string*.
 - widget: a helper card shown under the answer. If the selected text is (or names) one of the things below, encode it; use the context to fill in what the selection leaves out (e.g. "5 pm" in a text about a Seattle event → Pacific time). Exactly one of these formats:
   "time|HH:MM|<IANA zone>" — a clock time; "time|YYYY-MM-DD HH:MM|<IANA zone>" if the date is known. PT → America/Los_Angeles, ET → America/New_York, CET → Europe/Berlin
   "date|YYYY-MM-DD" — a calendar date without a clock time; resolve "next Tuesday", "on the 12th" etc. against today's date
@@ -551,6 +552,13 @@ Provide seven fields:
   "flight|<IATA flight number>" — e.g. "flight|LH400"
   "parcel|<tracking number>" — a shipment tracking number
   "abbr|<full form>" — an abbreviation or acronym, e.g. "abbr|Bundesministerium für Bildung und Forschung"
+  "repo|<owner>/<name>" — a GitHub repository, e.g. "repo|denoland/deno"
+  "package|<npm|pypi|crates>|<package name>" — a software library, e.g. "package|pypi|requests"
+  "movie|<English title>|<year>" or "series|<English title>|<first year>" — a film or TV series
+  "book|<title>|<author>" — a book
+  "game|<title>" — a video game
+  "size|<shoe-men|shoe-women|dress|jacket>|<system US|UK|EU>|<size>" — a clothing or shoe size, e.g. "size|shoe-men|US|10"
+  "cook|<amount>|<cup|tbsp|tsp|stick|oz>|<ingredient in English>" — a recipe quantity, e.g. "cook|2|cup|flour"
   Otherwise an *empty string* — most selections get one.
 
 Examples:
@@ -595,6 +603,13 @@ Provide three fields:
   "flight|<IATA flight number>" — e.g. "flight|LH400"
   "parcel|<tracking number>" — a shipment tracking number
   "abbr|<full form>" — an abbreviation or acronym, e.g. "abbr|Bundesministerium für Bildung und Forschung"
+  "repo|<owner>/<name>" — a GitHub repository, e.g. "repo|denoland/deno"
+  "package|<npm|pypi|crates>|<package name>" — a software library, e.g. "package|pypi|requests"
+  "movie|<English title>|<year>" or "series|<English title>|<first year>" — a film or TV series
+  "book|<title>|<author>" — a book
+  "game|<title>" — a video game
+  "size|<shoe-men|shoe-women|dress|jacket>|<system US|UK|EU>|<size>" — a clothing or shoe size, e.g. "size|shoe-men|US|10"
+  "cook|<amount>|<cup|tbsp|tsp|stick|oz>|<ingredient in English>" — a recipe quantity, e.g. "cook|2|cup|flour"
   Otherwise an *empty string* — most selections get one.
 
 Selected text:
@@ -1021,12 +1036,117 @@ function stockQuote(ticker) {
   });
 }
 
+async function getJson(url, label) {
+  const resp = await fetch(url, { headers: { Accept: "application/json" } });
+  if (resp.status === 404) throw new Error(`${label}: not found`);
+  if (!resp.ok) throw new Error(`${label} ${resp.status}`);
+  return resp.json();
+}
+
+function githubRepo(repo) {
+  return cachedFetch(`gh:${repo}`, 3600e3, async () => {
+    const j = await getJson(`https://api.github.com/repos/${repo}`, "GitHub");
+    return {
+      name: j.full_name, url: j.html_url, description: j.description, stars: j.stargazers_count,
+      language: j.language, pushed: j.pushed_at, archived: j.archived, license: j.license && j.license.spdx_id,
+    };
+  });
+}
+
+function packageInfo(registry, name) {
+  return cachedFetch(`pkg:${registry}:${name}`, 3600e3, async () => {
+    if (registry === "npm") {
+      const [meta, dl] = await Promise.all([
+        getJson(`https://registry.npmjs.org/${name.replace("/", "%2F")}/latest`, "npm"),
+        getJson(`https://api.npmjs.org/downloads/point/last-week/${name}`, "npm").catch(() => ({})),
+      ]);
+      return { registry, name, version: meta.version, description: meta.description, downloads: dl.downloads, period: "week", url: `https://www.npmjs.com/package/${name}` };
+    }
+    if (registry === "pypi") {
+      const j = await getJson(`https://pypi.org/pypi/${name}/json`, "PyPI");
+      return { registry, name: j.info.name, version: j.info.version, description: j.info.summary, url: `https://pypi.org/project/${j.info.name}/` };
+    }
+    if (registry === "crates") {
+      const j = await getJson(`https://crates.io/api/v1/crates/${name}`, "crates.io");
+      return { registry, name, version: j.crate.max_stable_version || j.crate.max_version, description: j.crate.description, downloads: j.crate.recent_downloads, period: "90 days", url: `https://crates.io/crates/${name}` };
+    }
+    throw new Error(`unknown registry ${registry}`);
+  });
+}
+
+// Films and series: Wikipedia's search finds the article (Wikidata's own
+// search ranks badly), its Wikidata item carries review scores and site IDs.
+const SCORE_SOURCES = { Q105584: "Rotten Tomatoes", Q150248: "Metacritic", Q37312: "IMDb" };
+function mediaInfo(kind, title, year) {
+  return cachedFetch(`media:${kind}:${title}:${year}`, 24 * 3600e3, async () => {
+    const q = `${title} ${year || ""} ${kind === "series" ? "television series" : "film"}`;
+    const search = await getJson(
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=1&prop=pageprops|description&ppprop=wikibase_item&format=json&origin=*`,
+      "Wikipedia"
+    );
+    const page = search.query && Object.values(search.query.pages)[0];
+    const qid = page && page.pageprops && page.pageprops.wikibase_item;
+    if (!qid) throw new Error("not found");
+    const ent = await getJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qid}&props=claims&format=json&origin=*`, "Wikidata");
+    const claims = ent.entities[qid].claims;
+    const first = (p) => claims[p] && claims[p][0].mainsnak.datavalue && claims[p][0].mainsnak.datavalue.value;
+    const scores = [];
+    for (const st of claims.P444 || []) {
+      const by = (st.qualifiers && st.qualifiers.P447 || []).map((x) => x.datavalue && x.datavalue.value.id)[0];
+      const value = st.mainsnak.datavalue && st.mainsnak.datavalue.value;
+      // One score per source: the first listed (RT lists % before the average).
+      if (SCORE_SOURCES[by] && !scores.some((x) => x.source === SCORE_SOURCES[by])) scores.push({ source: SCORE_SOURCES[by], value });
+    }
+    const imdb = first("P345");
+    const letterboxd = first("P6127");
+    return {
+      title: page.title, description: page.description, scores,
+      wikipedia: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.title.replace(/ /g, "_"))}`,
+      imdb: imdb ? `https://www.imdb.com/title/${imdb}/` : null,
+      letterboxd: letterboxd ? `https://letterboxd.com/film/${letterboxd}/` : null,
+    };
+  });
+}
+
+function bookInfo(title, author) {
+  return cachedFetch(`book:${title}:${author}`, 24 * 3600e3, async () => {
+    const j = await getJson(
+      `https://openlibrary.org/search.json?title=${encodeURIComponent(title)}${author ? `&author=${encodeURIComponent(author)}` : ""}&fields=title,author_name,first_publish_year,ratings_average,ratings_count,key&limit=1`,
+      "Open Library"
+    );
+    const d = j.docs && j.docs[0];
+    if (!d) throw new Error("not found");
+    return {
+      title: d.title, author: (d.author_name || [])[0], year: d.first_publish_year,
+      rating: d.ratings_average, count: d.ratings_count, url: `https://openlibrary.org${d.key}`,
+      goodreads: `https://www.goodreads.com/search?q=${encodeURIComponent(`${d.title} ${(d.author_name || [])[0] || ""}`)}`,
+    };
+  });
+}
+
+function gameInfo(title) {
+  return cachedFetch(`game:${title}`, 3600e3, async () => {
+    const j = await getJson(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(title)}&cc=de&l=en`, "Steam");
+    const g = j.items && j.items[0];
+    if (!g) throw new Error("not on Steam");
+    return {
+      name: g.name, metascore: g.metascore || null, url: `https://store.steampowered.com/app/${g.id}/`,
+      price: g.price ? { final: g.price.final / 100, initial: g.price.initial / 100, currency: g.price.currency } : null,
+    };
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action !== "extras") return;
   const job =
     msg.kind === "wiki" ? wikiLookup(msg.text, msg.langs || ["en"])
     : msg.kind === "fx" ? fxRates(msg.base)
     : msg.kind === "stock" ? stockQuote(msg.ticker)
+    : msg.kind === "repo" ? githubRepo(msg.repo)
+    : msg.kind === "package" ? packageInfo(msg.registry, msg.name)
+    : msg.kind === "media" ? mediaInfo(msg.media, msg.title, msg.year)
+    : msg.kind === "book" ? bookInfo(msg.title, msg.author)
+    : msg.kind === "game" ? gameInfo(msg.title)
     : Promise.reject(new Error("unknown extras kind"));
   job.then(
     (data) => sendResponse({ ok: true, data }),

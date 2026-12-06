@@ -88,7 +88,8 @@ const ctx = vm.createContext({performance, fetch, Date, TextDecoder, console, ch
 ctx.chrome.storage.onChanged = {addListener(){}};
 const source = fs.readFileSync('background.js','utf8');
 vm.runInContext(source.slice(0,source.indexOf('// --- Usage log ---')),ctx);
-const cases = [
+// CASES='[["selection","context"],…]' replaces the built-in ones.
+const cases = process.env.CASES ? JSON.parse(process.env.CASES) : [
   ['Haus', 'Das Haus steht am Ende der Straße.'],
   ['vollenden', 'Sie möchte das Werk noch in diesem Jahr vollenden.'],
   ['Handschuh', 'Er zog den Handschuh aus und öffnete die Tür.'],

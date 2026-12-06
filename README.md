@@ -64,11 +64,17 @@ on touch devices).
   weekday and "in 16 days"; money in EUR/USD/RUB (open.er-api.com); imperial ⇄
   metric; stock or crypto quote (Yahoo Finance); arithmetic; a place with its
   local time and an OpenStreetMap link; flight status; parcel tracking; the full
-  form of an abbreviation
+  form of an abbreviation; a GitHub repo (stars, language, last push); an
+  npm/PyPI/crates package (version, downloads); film or series review scores
+  (Rotten Tomatoes / Metacritic / IMDb via Wikidata, IMDb + Letterboxd links);
+  a book's Open Library rating; a game's Steam price and Metascore; shoe and
+  clothing sizes US/UK/EU; recipe cups/sticks → grams
 - **Instant cards**, recognized in the selection without the model: colors,
   DOI, arXiv, ISBN, Unix timestamps, IBAN (checksum), coordinates, § BGB /
-  Art. GG (gesetze-im-internet.de), CVE, RFC, plain arithmetic
-- **German words**: key forms under the word ("des Hauses · die Häuser") and
+  Art. GG (gesetze-im-internet.de), CVE, RFC, plain arithmetic, GitHub URLs,
+  `npm i` / `pip install` / `cargo add` commands, phone numbers (country and
+  the time there)
+- **German words**: key forms under the word ("Gen. des Hauses · Pl. die Häuser") and
   DWDS / Duden links; other languages get a Wiktionary link
 - **Wikipedia**: a small W next to the word links its article, if one exists
   (page language first, then English) — checked without the model
