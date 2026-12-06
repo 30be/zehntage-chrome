@@ -179,16 +179,19 @@ function createPopup(rect, html) {
   popup.style.top = top + "px";
   popup.style.left = left + "px";
 
-  requestAnimationFrame(() => {
-    if (!popup) return;
-    const popupRect = popup.getBoundingClientRect();
-    if (popupRect.right > window.innerWidth - 8) {
-      popup.style.left =
-        Math.max(8, window.innerWidth - popupRect.width - 8) + "px";
-    }
-  });
+  requestAnimationFrame(keepPopupInView);
 
   return popupRoot;
+}
+
+// Pull the popup left when it sticks out on the right — at creation and again
+// whenever the streaming preview makes it wider.
+function keepPopupInView() {
+  if (!popup || popupRoot.classList.contains("zehntage-popup--sheet")) return;
+  const popupRect = popup.getBoundingClientRect();
+  if (popupRect.right > window.innerWidth - 8) {
+    popup.style.left = Math.max(8 + window.scrollX, window.innerWidth - popupRect.width - 8 + window.scrollX) + "px";
+  }
 }
 
 const SPEAKER_ICON =
@@ -212,7 +215,8 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   // a reliable enough hint to pronounce them correctly.
   const speakLang = lang || (article ? "de-DE" : "");
 
-  let html = `<span class="word">${escapeHtml(displayElided).replace(/\n/g, "<br>")}</span> → ${escapeHtml(translation).replace(/\n/g, "<br>")}`;
+  const wiki = wikiFound[word] ? wikiHtml(wikiFound[word]) : "";
+  let html = `<span class="word">${escapeHtml(displayElided).replace(/\n/g, "<br>")}</span>${wiki} → ${escapeHtml(translation).replace(/\n/g, "<br>")}`;
   if (isSingleWord) {
     html += ` <button class="btn-speak" data-text="${escapeAttr(display)}" data-lang="${escapeAttr(speakLang)}" title="Pronounce" aria-label="Pronounce">${SPEAKER_ICON}</button>`;
   }
@@ -1237,9 +1241,23 @@ function wikiLink(text, lang) {
   const langs = [...new Set([pageLang, (lang || "").slice(0, 2).toLowerCase(), "en"].filter(Boolean))];
   const key = langs.join(",") + ":" + text;
   if (!wikiCache[key]) {
-    wikiCache[key] = extras({ kind: "wiki", text, langs }).catch(() => null);
+    wikiCache[key] = extras({ kind: "wiki", text, langs })
+      .then((page) => {
+        if (page && !wikiFound[text]) wikiFound[text] = page;
+        return page;
+      })
+      .catch(() => null);
   }
   return wikiCache[key];
+}
+
+// Articles already found, by selected text — drawn synchronously (in the
+// streaming preview and the final popup alike) so the line doesn't shift.
+const wikiFound = {};
+
+function wikiHtml(page) {
+  const title = `Wikipedia: ${page.title}${page.extract ? " — " + page.extract : ""}`;
+  return `<a class="zehntage-wiki" href="${escapeAttr(page.url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(title)}" aria-label="${escapeAttr("Wikipedia: " + page.title)}">${WIKI_ICON}</a>`;
 }
 
 const WIKI_ICON =
@@ -1352,7 +1370,10 @@ function previewHtml(text, word, isSingleWord) {
   // A half-written article ("di") would flash the wrong one — only a whole one.
   const article = ["der", "die", "das"].includes(fields.article) && open !== "article" ? fields.article : "";
   const display = elideMiddle(article ? `${article} ${word}` : word);
-  let html = `<span class="word">${escapeHtml(display).replace(/\n/g, "<br>")}</span> → ${fmt("translation")}`;
+  const wiki = wikiFound[word] ? wikiHtml(wikiFound[word]) : "";
+  let html = `<span class="word">${escapeHtml(display).replace(/\n/g, "<br>")}</span>${wiki} → ${fmt("translation")}`;
+  // The speaker sits where the final popup puts it; it works once lang is in.
+  if (isSingleWord) html += ` <button class="btn-speak" disabled aria-label="Pronounce">${SPEAKER_ICON}</button>`;
   if (typeof fields.forms === "string" && fields.forms) html += `<div class="zehntage-forms">${fmt("forms")}</div>`;
   if (typeof fields.notes === "string" && fields.notes) html += `<div class="notes">${fmt("notes")}</div>`;
   return `<div class="zehntage-preview">${html}</div>`;
@@ -1571,6 +1592,7 @@ async function runLookup({ text, context, isSingleWord, rect, url }) {
             const html = previewHtml(msg.text, text, isSingleWord);
             if (html) loadingEl.innerHTML = html;
             else loadingEl.textContent = "Translating...";
+            keepPopupInView();
           }
         } else if (msg.type === "retry") {
           // Provider call failed — background is retrying on its own with

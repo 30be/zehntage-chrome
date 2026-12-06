@@ -156,6 +156,13 @@
   color: #cdd6f4;
 }
 
+/* In the streaming preview: same look, just not clickable yet. */
+.zehntage-popup .btn-speak:disabled {
+  color: #a6adc8;
+  background: transparent;
+  cursor: default;
+}
+
 .zehntage-popup .error {
   color: #f38ba8;
 }
