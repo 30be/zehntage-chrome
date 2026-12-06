@@ -74,7 +74,7 @@ on touch devices).
   Art. GG (gesetze-im-internet.de), CVE, RFC, plain arithmetic, GitHub URLs,
   `npm i` / `pip install` / `cargo add` commands, phone numbers (country and
   the time there)
-- **German words**: key forms under the word ("Gen. des Hauses · Pl. die Häuser") and
+- **German words**: key forms under the word ("des Hauses · die Häuser") and
   DWDS / Duden links; other languages get a Wiktionary link
 - **Wikipedia**: a small W next to the word links its article, if one exists
   (page language first, then English) — checked without the model

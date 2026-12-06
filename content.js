@@ -1218,7 +1218,8 @@ async function attachWikiLink(el, word, lang) {
   a.title = `Wikipedia: ${page.title}${page.extract ? " — " + page.extract : ""}`;
   a.setAttribute("aria-label", `Wikipedia: ${page.title}`);
   a.innerHTML = WIKI_ICON;
-  const anchor = el.querySelector(".btn-speak") || el.querySelector(".word");
+  // Always right after the word, single word or phrase alike.
+  const anchor = el.querySelector(".word");
   if (anchor) anchor.after(a);
   else el.prepend(a);
 }
