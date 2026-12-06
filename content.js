@@ -17,7 +17,7 @@ let answerModelIsOpus = false;
 // Answers are labelled "Opus fast" / "Opus" (API) or "Opus CLI" (claude -p).
 const isOpusLabel = (model) => typeof model === "string" && model.startsWith("Opus");
 function updateAnswerModel({ provider, claudeModel }) {
-  answerModelIsOpus = provider === "claude" && claudeModel === "claude-opus-5-5";
+  answerModelIsOpus = (!provider || provider === "claude") && (!claudeModel || claudeModel === "claude-opus-5-5");
 }
 let knownWords = {};
 let enabled = false;
@@ -25,6 +25,10 @@ let enabled = false;
 let apiKeyPresent = false;
 // Anchor rect of the most recent popup, so the sheet's gear can reopen settings.
 let lastRect = null;
+
+function formatElapsed(ms) {
+  return `${(ms / 1000).toFixed(2)}s${ms > 2000 ? " · slow (>2s)" : ""}`;
+}
 
 // Phones/tablets: coarse pointer, no hover. Drives the bottom-sheet UI and a
 // selectionchange-based trigger (mobile text selection doesn't fire mouseup the
@@ -35,6 +39,7 @@ function isMobile() {
 
 // Which stored key gates the currently selected provider.
 function hasKeyForProvider(provider, keys) {
+  if (provider === "codex") return true;
   if (provider === "groq") return !!keys.groqApiKey;
   if (provider === "claude") return !!keys.claudeApiKey;
   if (provider === "cerebras") return !!keys.cerebrasApiKey;
@@ -155,7 +160,7 @@ function showLoading(rect) {
   createPopup(rect, '<span class="zehntage-loading">Translating...</span>');
 }
 
-function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model, timingTitle) {
+function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model, timingTitle, widget) {
   const wordLower = word.toLowerCase();
   const alreadySaved = knownWords.hasOwnProperty(wordLower);
   const display = article ? `${article} ${word}` : word;
@@ -173,6 +178,8 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   if (notes) {
     html += `<div class="notes">${escapeHtml(notes)}</div>`;
   }
+  const parsedWidget = parseWidget(widget);
+  if (parsedWidget) html += `<div class="zehntage-widget">${widgetHtml(parsedWidget)}</div>`;
   if (elapsed) {
     const label = model ? `${elapsed} · ${model}` : elapsed;
     const title = timingTitle ? ` title="${escapeAttr(timingTitle)}"` : "";
@@ -199,6 +206,8 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   html += `<div class="actions">${actions}</div>`;
 
   const el = createPopup(rect, html);
+  if (parsedWidget) fillWidget(el, parsedWidget);
+  attachWikiLink(el, word, lang);
 
   const speakBtn = el.querySelector(".btn-speak");
   if (speakBtn) {
@@ -274,9 +283,9 @@ async function showSettings(rect, message) {
     groqApiKey = "",
     claudeApiKey = "",
     cerebrasApiKey = "",
-    provider = "gemini",
+    provider = "claude",
     groqModel = "",
-    claudeModel = "",
+    claudeModel = "claude-opus-5-5",
     ankiUrl = "",
     ankiKey = "",
     sitePatterns = [],
@@ -304,13 +313,14 @@ async function showSettings(rect, message) {
       : "") +
     `<label class="zehntage-field">Model
       <select class="zehntage-input" data-k="provider">
+        <option value="codex"${selected("codex")}>Sol 6.1 fast (Codex exec, desktop)</option>
         <option value="gemini"${selected("gemini")}>Gemini 3.5 Flash Lite</option>
         <option value="groq-120b"${selected("groq-120b")}>GPT OSS 120B (Groq)</option>
         <option value="groq-20b"${selected("groq-20b")}>GPT OSS 20B (Groq)</option>
         <option value="groq-qwen"${selected("groq-qwen")}>Qwen3.6 27B (Groq)</option>
         <option value="claude"${selected("claude")}>Claude Sonnet 5</option>
         <option value="claude-haiku"${selected("claude-haiku")}>Claude Haiku 5.5</option>
-        <option value="claude-opus"${selected("claude-opus")}>Claude Opus 5.5</option>
+        <option value="claude-opus"${selected("claude-opus")}>Claude Opus 5.5 fast</option>
         <option value="cerebras"${selected("cerebras")}>GLM 4.7 (Cerebras)</option>
       </select></label>
     <label class="zehntage-field">Gemini API Key
@@ -342,7 +352,7 @@ async function showSettings(rect, message) {
 
   el.querySelector(".zehntage-save").addEventListener("click", async (e) => {
     e.stopPropagation();
-    const choiceV = val("provider") || "gemini";
+    const choiceV = val("provider") || "claude-opus";
     const providerV = choiceV.startsWith("groq") ? "groq" : choiceV.startsWith("claude") ? "claude" : choiceV;
     const claudeModelV =
       choiceV === "claude-haiku" ? "claude-haiku-5-5" : choiceV === "claude-opus" ? "claude-opus-5-5" : "claude-sonnet-5";
@@ -543,12 +553,13 @@ function askOpus(btn, rect, text, context, isSingleWord) {
         context: r.context,
         article: r.article || "",
         lang: r.lang || "",
+        widget: r.widget || "",
         model,
       };
       // A new selection or dismissal since the click → nothing to override.
       if (!shouldRender(myGen, requestSeq)) return;
-      const elapsed = ((performance.now() - startTime) / 1000).toFixed(1) + "s";
-      showTranslation(rect, text, r.translation, r.notes, r.context, r.article || "", isSingleWord, context, elapsed, r.lang || "", model);
+      const elapsed = formatElapsed(performance.now() - startTime);
+      showTranslation(rect, text, r.translation, r.notes, r.context, r.article || "", isSingleWord, context, elapsed, r.lang || "", model, "", r.widget || "");
     },
     (err) => {
       if (!shouldRender(myGen, requestSeq)) return;
@@ -558,6 +569,257 @@ function askOpus(btn, rect, text, context, isSingleWord) {
       console.warn("[ZehnTage] Ask Opus failed:", err.message);
     }
   );
+}
+
+// --- Answer extras: converter widget and Wikipedia link ---
+
+// The model's widget field → { type: "time", utc, zone } |
+// { type: "money", amount, currency } | { type: "stock", ticker } | null.
+// Formats (see the prompts in background.js): "time|HH:MM|Zone",
+// "time|YYYY-MM-DD HH:MM|Zone", "money|123.45|USD", "stock|AAPL".
+function parseWidget(raw, now = Date.now()) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const parts = raw.trim().split("|").map((p) => p.trim());
+  if (parts[0] === "time" && parts.length === 3) {
+    const m = /^(?:(\d{4})-(\d{2})-(\d{2})[ T])?(\d{1,2}):(\d{2})$/.exec(parts[1]);
+    const zone = parts[2];
+    if (!m || !isTimeZone(zone)) return null;
+    const [h, mi] = [+m[4], +m[5]];
+    if (h > 23 || mi > 59) return null;
+    // No date given → today, as it is in that zone.
+    const today = zonedParts(now, zone);
+    const [y, mo, d] = m[1] ? [+m[1], +m[2], +m[3]] : [today.year, today.month, today.day];
+    return { type: "time", utc: wallTimeToUtc(y, mo, d, h, mi, zone), zone, dated: !!m[1] };
+  }
+  if (parts[0] === "money" && parts.length === 3) {
+    const amount = parseAmount(parts[1]);
+    const currency = parts[2].toUpperCase();
+    if (amount === null || !/^[A-Z]{3}$/.test(currency)) return null;
+    return { type: "money", amount, currency };
+  }
+  if (parts[0] === "unit" && parts.length === 3) {
+    const amount = parseAmount(parts[1]);
+    const unit = UNITS[parts[2]] ? parts[2] : Object.keys(UNITS).find((u) => u.toLowerCase() === parts[2].toLowerCase());
+    if (amount === null || !unit) return null;
+    return { type: "unit", amount, unit };
+  }
+  if (parts[0] === "stock" && parts.length === 2 && /^[A-Za-z0-9.\-^=]{1,15}$/.test(parts[1])) {
+    return { type: "stock", ticker: parts[1].toUpperCase() };
+  }
+  return null;
+}
+
+function parseAmount(s) {
+  const clean = s.replace(/[^\d.\-]/g, "");
+  if (!/\d/.test(clean)) return null;
+  const n = Number(clean);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Unit → [dimension, factor to the SI-ish base (m, kg, m², m³, m/s)] or a
+// temperature. Each converts to the other system's everyday units.
+const UNITS = {
+  in: ["len", 0.0254], ft: ["len", 0.3048], yd: ["len", 0.9144], mi: ["len", 1609.344], nmi: ["len", 1852],
+  mm: ["len", 0.001], cm: ["len", 0.01], m: ["len", 1], km: ["len", 1000],
+  oz: ["mass", 0.028349523], lb: ["mass", 0.45359237], st: ["mass", 6.35029318], g: ["mass", 0.001], kg: ["mass", 1], t: ["mass", 1000],
+  "fl oz": ["vol", 2.95735e-5], cup: ["vol", 2.36588e-4], pt: ["vol", 4.73176e-4], qt: ["vol", 9.46353e-4], gal: ["vol", 3.785411784e-3],
+  ml: ["vol", 1e-6], l: ["vol", 1e-3],
+  sqft: ["area", 0.09290304], acre: ["area", 4046.8564224], sqmi: ["area", 2589988.11], m2: ["area", 1], ha: ["area", 1e4], km2: ["area", 1e6],
+  mph: ["speed", 0.44704], kn: ["speed", 0.514444], "km/h": ["speed", 1 / 3.6], "m/s": ["speed", 1],
+  F: ["temp"], C: ["temp"],
+  mpg: ["fuel"], "l/100km": ["fuel"],
+};
+const METRIC = new Set(["mm", "cm", "m", "km", "g", "kg", "t", "ml", "l", "m2", "ha", "km2", "km/h", "m/s", "C", "l/100km"]);
+// Targets per dimension, for imperial (→ metric) and metric (→ imperial) sources.
+const UNIT_TARGETS = {
+  len: [["mm", "cm", "m", "km"], ["in", "ft", "mi"]],
+  mass: [["g", "kg"], ["oz", "lb"]],
+  vol: [["ml", "l"], ["fl oz", "gal"]],
+  area: [["m2", "ha", "km2"], ["sqft", "acre", "sqmi"]],
+  speed: [["km/h"], ["mph"]],
+};
+
+// The one or two most readable conversions of amount unit.
+function convertUnit(amount, unit) {
+  const [dim, factor] = UNITS[unit];
+  if (dim === "temp") {
+    return unit === "F" ? [[(amount - 32) * 5 / 9, "°C"]] : [[amount * 9 / 5 + 32, "°F"]];
+  }
+  if (dim === "fuel") {
+    // Reciprocal both ways: mpg = 235.21 / (l/100km).
+    return amount ? [[235.214583 / amount, unit === "mpg" ? "l/100km" : "mpg"]] : [];
+  }
+  const base = amount * factor;
+  const targets = UNIT_TARGETS[dim][METRIC.has(unit) ? 1 : 0];
+  // The largest target unit in which the value is still >= 1, plus the next smaller one.
+  let i = targets.length - 1;
+  while (i > 0 && Math.abs(base / UNITS[targets[i]][1]) < 1) i--;
+  return [targets[i], targets[i - 1]].filter(Boolean).map((u) => [base / UNITS[u][1], u]);
+}
+
+function fmtNum(n) {
+  const a = Math.abs(n);
+  return new Intl.NumberFormat("de-DE", { maximumFractionDigits: a >= 100 ? 0 : a >= 10 ? 1 : 2 }).format(n);
+}
+
+function isTimeZone(zone) {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function zonedParts(utcMs, zone) {
+  const f = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone, hourCycle: "h23",
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+  });
+  const p = {};
+  for (const { type, value } of f.formatToParts(new Date(utcMs))) p[type] = +value;
+  return p;
+}
+
+// How far the zone's wall clock is ahead of UTC at that instant.
+function zoneOffsetMs(utcMs, zone) {
+  const p = zonedParts(utcMs, zone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(utcMs / 1000) * 1000;
+}
+
+// Wall-clock time in a zone → epoch ms. The second pass fixes the offset when
+// the first guess landed on the other side of a DST switch.
+function wallTimeToUtc(y, mo, d, h, mi, zone) {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const first = guess - zoneOffsetMs(guess, zone);
+  return guess - zoneOffsetMs(first, zone);
+}
+
+const HOME_ZONES = [
+  ["Europe/Berlin", "Germany"],
+  ["America/Los_Angeles", "Pacific"],
+];
+
+// One row per zone: the selected one first, then Germany and Pacific.
+function timeRows(utc, zone) {
+  const zones = [[zone, HOME_ZONES.find(([z]) => z === zone)?.[1] || zone.split("/").pop().replace(/_/g, " ")]];
+  for (const hz of HOME_ZONES) if (hz[0] !== zone) zones.push(hz);
+  const baseDay = zonedParts(utc, zone);
+  return zones.map(([z, label]) => {
+    const p = zonedParts(utc, z);
+    const dayShift = Math.round((Date.UTC(p.year, p.month - 1, p.day) - Date.UTC(baseDay.year, baseDay.month - 1, baseDay.day)) / 864e5);
+    const when = new Intl.DateTimeFormat("en-GB", { timeZone: z, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(utc);
+    const abbr = new Intl.DateTimeFormat("en-US", { timeZone: z, timeZoneName: "short" }).formatToParts(utc).find((x) => x.type === "timeZoneName")?.value || "";
+    return { label, when, abbr, dayShift };
+  });
+}
+
+function money(amount, currency) {
+  try {
+    return new Intl.NumberFormat("de-DE", {
+      style: "currency", currency,
+      notation: Math.abs(amount) >= 1e6 ? "compact" : "standard",
+      maximumFractionDigits: Math.abs(amount) >= 100 ? 0 : 2,
+    }).format(amount);
+  } catch {
+    return `${amount} ${currency}`;
+  }
+}
+
+const FX_TARGETS = ["EUR", "USD", "RUB"];
+
+function widgetHtml(w) {
+  if (w.type === "time") {
+    return '<span class="zehntage-widget-icon">🕒</span><div class="zehntage-widget-rows">' +
+      timeRows(w.utc, w.zone).map((r, i) =>
+        `<div class="zehntage-widget-row${i === 0 ? " zehntage-widget-src" : ""}"><span class="zehntage-widget-label">${escapeHtml(r.label)}</span>` +
+        `<span>${escapeHtml(r.when)} <span class="zehntage-widget-dim">${escapeHtml(r.abbr)}</span>` +
+        (r.dayShift ? ` <span class="zehntage-widget-shift">${r.dayShift > 0 ? "+" : ""}${r.dayShift}d</span>` : "") +
+        "</span></div>").join("") + "</div>";
+  }
+  if (w.type === "unit") {
+    const label = (u) => u.replace("m2", "m²").replace("km2", "km²");
+    return '<span class="zehntage-widget-icon">📏</span><div class="zehntage-widget-rows">' +
+      `<div class="zehntage-widget-row zehntage-widget-src"><span>${escapeHtml(fmtNum(w.amount) + " " + label(w.unit === "F" || w.unit === "C" ? "°" + w.unit : w.unit))}</span></div>` +
+      convertUnit(w.amount, w.unit).map(([v, u]) => `<div class="zehntage-widget-row"><span>≈ ${escapeHtml(fmtNum(v) + " " + label(u))}</span></div>`).join("") +
+      "</div>";
+  }
+  if (w.type === "money") {
+    return `<span class="zehntage-widget-icon">💱</span><div class="zehntage-widget-rows"><div class="zehntage-widget-row zehntage-widget-src"><span>${escapeHtml(money(w.amount, w.currency))}</span></div><div class="zehntage-widget-fill zehntage-widget-dim">converting…</div></div>`;
+  }
+  return `<span class="zehntage-widget-icon">📈</span><div class="zehntage-widget-rows"><div class="zehntage-widget-row zehntage-widget-src"><span>${escapeHtml(w.ticker)}</span></div><div class="zehntage-widget-fill zehntage-widget-dim">loading quote…</div></div>`;
+}
+
+function extras(req) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ action: "extras", ...req }, (r) => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else if (!r || !r.ok) reject(new Error((r && r.error) || "no response"));
+      else resolve(r.data);
+    });
+  });
+}
+
+// Money and stock rows need live data — filled in after the popup is drawn,
+// only while that same popup is still open.
+async function fillWidget(el, w) {
+  if (w.type === "time" || w.type === "unit") return;
+  const slot = el.querySelector(".zehntage-widget-fill");
+  if (!slot) return;
+  try {
+    let html = "";
+    if (w.type === "money") {
+      const { rates } = await extras({ kind: "fx", base: w.currency });
+      html = FX_TARGETS.filter((c) => c !== w.currency && rates[c])
+        .map((c) => `<div class="zehntage-widget-row"><span>≈ ${escapeHtml(money(w.amount * rates[c], c))}</span></div>`).join("");
+    } else {
+      const q = await extras({ kind: "stock", ticker: w.ticker });
+      const pct = q.changePct == null ? "" : ` <span class="${q.changePct >= 0 ? "zehntage-up" : "zehntage-down"}">${q.changePct >= 0 ? "▲" : "▼"} ${Math.abs(q.changePct).toFixed(2)}%</span>`;
+      html = `<div class="zehntage-widget-row"><span>${escapeHtml(q.name)}</span></div><div class="zehntage-widget-row"><span>${escapeHtml(money(q.price, q.currency))}${pct}</span></div>`;
+      if (q.currency !== "EUR") {
+        try {
+          const { rates } = await extras({ kind: "fx", base: q.currency });
+          if (rates.EUR) html += `<div class="zehntage-widget-row zehntage-widget-dim"><span>≈ ${escapeHtml(money(q.price * rates.EUR, "EUR"))}</span></div>`;
+        } catch {}
+      }
+    }
+    if (el.isConnected) slot.outerHTML = html || '<div class="zehntage-widget-dim">no data</div>';
+  } catch (err) {
+    if (el.isConnected) slot.textContent = err.message;
+  }
+}
+
+// Wikipedia article for the selection: the page's language first, then the
+// word's own (from the model), then English.
+const wikiCache = {};
+function wikiLink(text, lang) {
+  const pageLang = (document.documentElement.lang || "").slice(0, 2).toLowerCase();
+  const langs = [...new Set([pageLang, (lang || "").slice(0, 2).toLowerCase(), "en"].filter(Boolean))];
+  const key = langs.join(",") + ":" + text;
+  if (!wikiCache[key]) {
+    wikiCache[key] = extras({ kind: "wiki", text, langs }).catch(() => null);
+  }
+  return wikiCache[key];
+}
+
+const WIKI_ICON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor" opacity=".18"/>' +
+  '<text x="12" y="16.5" text-anchor="middle" font-family="Georgia,serif" font-size="13" font-weight="700" fill="currentColor">W</text></svg>';
+
+async function attachWikiLink(el, word, lang) {
+  const page = await wikiLink(word, lang);
+  if (!page || !el.isConnected || el.querySelector(".zehntage-wiki")) return;
+  const a = document.createElement("a");
+  a.className = "zehntage-wiki";
+  a.href = page.url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.title = `Wikipedia: ${page.title}${page.extract ? " — " + page.extract : ""}`;
+  a.setAttribute("aria-label", `Wikipedia: ${page.title}`);
+  a.innerHTML = WIKI_ICON;
+  const anchor = el.querySelector(".btn-speak") || el.querySelector(".word");
+  if (anchor) anchor.after(a);
+  else el.prepend(a);
 }
 
 // --- Streaming preview ---
@@ -711,7 +973,7 @@ async function lookupSelection() {
   // Measured from the moment a selection is acted on to the moment the full
   // answer is rendered — shown next to the result so slow responses are visible.
   const startTime = performance.now();
-  const elapsedNow = () => ((performance.now() - startTime) / 1000).toFixed(1) + "s";
+  const elapsedNow = () => formatElapsed(performance.now() - startTime);
 
   const sel = window.getSelection();
   const text = sel.toString().trim();
@@ -759,6 +1021,10 @@ async function lookupSelection() {
     }
   }
 
+  // The Wikipedia check needs no model — start it with the request so the
+  // link is usually ready by the time the answer is drawn.
+  wikiLink(text, "");
+
   // Start Opus in the background right away (desktop only — native messaging),
   // so the "Ask Opus" button usually has its answer ready.
   if (!isMobile() && !answerModelIsOpus) opusAnswer(text, context, isSingleWord).catch(() => {});
@@ -777,7 +1043,9 @@ async function lookupSelection() {
       context,
       elapsedNow(),
       c.lang || "",
-      c.model
+      c.model,
+      "",
+      c.widget || ""
     );
     return;
   }
@@ -826,6 +1094,7 @@ async function lookupSelection() {
         context,
         url: pageUrl().substring(0, 200),
         isSingleWord,
+        startedAt: Date.now() - Math.round(performance.now() - startTime),
         sentAt: Date.now(), // epoch: comparable across page and service worker
       });
       // Only now draw the loading popup: building it forces a layout of the
@@ -851,6 +1120,7 @@ async function lookupSelection() {
       context: result.context,
       article: result.article || "",
       lang: result.lang || "",
+      widget: result.widget || "",
       model,
     };
     showTranslation(
@@ -865,7 +1135,8 @@ async function lookupSelection() {
       elapsedNow(),
       result.lang || "",
       model,
-      timingTitle
+      timingTitle,
+      result.widget || ""
     );
   } catch (err) {
     if (!shouldRender(myGen, requestSeq)) return;
@@ -1054,7 +1325,7 @@ async function init() {
     "claudeModel",
   ]);
   updateAnswerModel(keys);
-  apiKeyPresent = hasKeyForProvider(keys.provider || "gemini", keys);
+  apiKeyPresent = hasKeyForProvider(keys.provider || "claude", keys);
 
   try {
     const resp = await chrome.runtime.sendMessage({ action: "getWords" });
@@ -1095,7 +1366,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     chrome.storage.local
       .get(["apiKey", "groqApiKey", "claudeApiKey", "cerebrasApiKey", "provider"])
       .then((keys) => {
-        apiKeyPresent = hasKeyForProvider(keys.provider || "gemini", keys);
+        apiKeyPresent = hasKeyForProvider(keys.provider || "claude", keys);
       });
   }
   if (changes.words) {

@@ -14,8 +14,14 @@ touch devices the popup renders as a bottom sheet.
 1. Clone the repo
 2. Open `chrome://extensions` (or `brave://extensions`)
 3. Enable **Developer Mode** → **Load Unpacked** → select the repo folder
-4. Click the ZehnTage icon → paste your Gemini API key, your Anki MCP URL,
-   and your Anki key → Save
+4. Click the ZehnTage icon → enter your Anthropic API key, Anki MCP URL,
+   and Anki key → Save. **Claude Opus 5.5 fast** is the default model.
+5. To use **Sol 6.1 fast (Codex exec)** instead, install the Codex CLI, run
+   `codex login`, and run `./native/install.sh <chrome-extension-id>` (find the
+   ID on `chrome://extensions`). Select Sol in settings and Save. Node.js and
+   `codex` must be on the browser’s PATH. Existing saved model choices remain
+   selected until you change them.
+
 
 ## Install — Firefox (desktop & Android)
 
@@ -36,6 +42,10 @@ and zips an `.xpi`:
   5×), then **Settings → Install add-on from file** → pick the signed xpi. For
   live dev: `web-ext run -t firefox-android --source-dir build/firefox` (needs
   *Remote debugging via USB* enabled in the app).
+- On desktop, run `./native/install.sh` and log in with `codex login` to use
+  the optional Codex exec provider. The native host also supports Ask Opus.
+- Android does not support native messaging. Select an API provider in settings
+  and enter its key instead.
 - On mobile, settings are reachable via the ⚙ in the sheet, the auto-prompt when
   no key is set, or `about:addons → ZehnTage → Settings`.
 
@@ -49,6 +59,12 @@ on touch devices).
 - **Single word**: shows translation + etymology + "Add to Anki" button
 - **Multi-word selection**: shows translation only
 - **Already saved words**: highlighted with a red underline; selecting shows cached translation
+- **Converter card**: when the selection is a clock time, money amount,
+  measurement or stock, the answer ends with a card — the time in its own zone,
+  Germany and Pacific (DST-aware, computed locally); the amount in EUR/USD/RUB
+  (open.er-api.com, daily); imperial ⇄ metric; or the live quote (Yahoo Finance)
+- **Wikipedia**: a small W next to the word links its article, if one exists
+  (page language first, then English) — checked without the model
 
 ### Site filtering
 
@@ -85,3 +101,25 @@ Configure it in the extension popup:
 If the URL or key is unset, or the server is unreachable, the extension
 falls back to its locally cached word list (highlighting still works, but
 adding and deleting words will not).
+
+## Response-time budget
+
+Full-answer time is shown in the popup; answers over **2 seconds** are marked
+slow. Usage logs include `totalMs`, `latencyBudgetMs`, and `overBudget`, and the
+settings show the number of over-budget answers. This measures complete answers,
+not just the first token. Fast mode does not guarantee a sub-2-second response.
+
+Run live, uncached benchmarks with the actual word prompts and native host:
+
+```sh
+# node benchmark.mjs <claude|groq|gemini|cerebras|opus-cli|codex> [model|-] [samples]
+node benchmark.mjs claude claude-haiku-5-5 4   # needs ANTHROPIC_API_KEY
+node benchmark.mjs claude claude-opus-5-5 4
+node benchmark.mjs groq openai/gpt-oss-20b 4   # needs GROQ_API_KEY
+node benchmark.mjs gemini - 4                  # needs GEMINI_API_KEY
+node benchmark.mjs opus-cli - 4                # Claude Code login
+```
+
+Each benchmark writes `benchmark-<provider>[-<model>].json` and exits unsuccessfully if
+any answer exceeds 2000ms, fails validation, or errors. CLI timings include process
+startup. Opus CLI requires Claude Code access and fast-mode usage credits.

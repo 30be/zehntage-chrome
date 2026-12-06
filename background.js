@@ -5,7 +5,7 @@ const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = "openai/gpt-oss-120b";
 
 const CLAUDE_URL = "https://api.anthropic.com/v1/messages";
-const CLAUDE_MODEL = "claude-sonnet-5";
+const CLAUDE_MODEL = "claude-opus-5-5";
 
 // GLM 4.7, served over Cerebras' OpenAI-compatible endpoint.
 const CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions";
@@ -34,8 +34,9 @@ const WORD_SCHEMA = {
     notes: { type: "STRING" },
     context: { type: "STRING" },
     lang: { type: "STRING" },
+    widget: { type: "STRING" },
   },
-  required: ["article", "translation", "notes", "context", "lang"],
+  required: ["article", "translation", "notes", "context", "lang", "widget"],
 };
 
 const TRANSLATE_SCHEMA = {
@@ -48,8 +49,8 @@ const TRANSLATE_SCHEMA = {
 
 const REF_SCHEMA = {
   type: "OBJECT",
-  properties: { translation: { type: "STRING" }, notes: { type: "STRING" } },
-  required: ["translation", "notes"],
+  properties: { translation: { type: "STRING" }, notes: { type: "STRING" }, widget: { type: "STRING" } },
+  required: ["translation", "notes", "widget"],
 };
 
 // Gemini schemas use uppercase types; Groq/OpenAI want lowercase JSON Schema.
@@ -132,8 +133,9 @@ async function callGemini(prompt, schema, onChunk, meta = {}) {
         responseMimeType: "application/json",
         responseSchema: schema,
         // Flash-Lite's dynamic thinking is the main source of the occasional
-        // multi-second latency spikes on this kind of short task — turn it off.
-        thinkingConfig: { thinkingBudget: 0 },
+        // multi-second latency spikes on this kind of short task — keep it
+        // minimal. Gemini 3.x rejects the older thinkingBudget: 0 with a 400.
+        thinkingConfig: { thinkingLevel: "minimal" },
       },
       service_tier: "priority", // 2x the price
     }),
@@ -383,10 +385,29 @@ async function callOpusCli(prompt, schema, meta = {}) {
   return parseModelJson(reply.text, "Opus");
 }
 
+// Codex uses the same installed native host, with a separate request route.
+async function callCodexCli(prompt, schema, onChunk, meta = {}) {
+  if (!chrome.runtime.sendNativeMessage) {
+    throw new Error("Codex exec requires a desktop browser and native/install.sh");
+  }
+  const reply = await chrome.runtime.sendNativeMessage(OPUS_HOST, {
+    provider: "codex",
+    prompt,
+    schema: toJsonSchema(schema),
+  });
+  if (!reply) throw new Error("Codex host gave no reply");
+  if (reply.error) throw new Error(reply.error);
+  if (reply.usage) meta.usage = reply.usage;
+  const result = parseModelJson(reply.text, "Codex");
+  if (onChunk) onChunk(reply.text);
+  return result;
+}
+
 // Short name of the model that answers lookups, shown next to the timing.
 async function modelLabel() {
   const { provider, groqModel, claudeModel } = await chrome.storage.local.get(["provider", "groqModel", "claudeModel"]);
-  if (provider === "claude") {
+  if (provider === "codex") return "Sol 6.1 (Codex exec)";
+  if (!provider || provider === "claude") {
     const m = claudeModel || CLAUDE_MODEL;
     // Any "Opus…" label hides the "Ask Opus" button and skips the CLI card
     // (content.js isOpusLabel).
@@ -400,27 +421,34 @@ async function modelLabel() {
   return "Gemini";
 }
 
-// Route to the provider chosen in settings (defaults to Gemini). onChunk, if
+// Route to the provider chosen in settings (defaults to Opus 5.5 fast). onChunk, if
 // given, is called with the accumulated raw text as it streams in.
 // meta, if given, collects facts about the run (meta.usage tokens, meta.speed
 // for Claude).
 async function callModel(prompt, schema, onChunk, meta) {
   const { provider } = await chrome.storage.local.get("provider");
   if (provider === "groq") return callGroq(prompt, schema, onChunk, meta);
-  if (provider === "claude") return callClaude(prompt, schema, onChunk, meta);
+  if (!provider || provider === "claude") return callClaude(prompt, schema, onChunk, meta);
   if (provider === "cerebras") return callCerebras(prompt, schema, onChunk, meta);
-  return callGemini(prompt, schema, onChunk, meta);
+  if (provider === "gemini") return callGemini(prompt, schema, onChunk, meta);
+  return callCodexCli(prompt, schema, onChunk, meta);
 }
 
 function buildWordPrompt(word, context, url) {
   return `The learner is native Russian, English C2, German B2. They are studying the word "${word}", which appeared in the text below.
 
-Provide five fields:
+Provide six fields:
 - article: if "${word}" is a German common noun, and the context is in German, return its definite article ("der", "die", or "das"). Otherwise return an *empty string*.
 - translation: "${word}" translated into Russian — or into English if the word is itself Russian. Expand abbreviations using the text. For Japanese words, append the pronunciation in brackets.
 - notes: If the studied word is a proper noun naming a real person, place, work, or brand, give a one-sentence encyclopedic abstract — who or what it is and what it is best known for (max ~30 words). Otherwise a short explanation (max ~25 words) that makes the word stick: when the translation loses nuance say what it actually means, and add a memory hook — a compound breakdown, a genuine cognate the learner already knows, a sound-alike, or a vivid image. Never leave this empty.
 - context: the single sentence from the text below that best shows the word in use, trimmed to just that sentence, with the studied word wrapped in <b></b>. If the text below has no usable sentence, invent a short natural one.
 - lang: the BCP-47 language code of "${word}" itself, i.e. the language it needs to be pronounced in (e.g. "de", "en", "ru", "ja") — not the language of the translation.
+- widget: a converter card shown under the answer. If the selected text is (or names) a clock time, a money amount, a measurement, or a publicly traded company / stock ticker, encode it; use the context to fill in what the selection leaves out (e.g. "5 pm" in a text about a Seattle event → Pacific time). Formats, nothing else:
+  "time|HH:MM|<IANA zone>" — add the date as "time|YYYY-MM-DD HH:MM|<IANA zone>" only if the text states it; PT → America/Los_Angeles, ET → America/New_York, CET → Europe/Berlin
+  "money|<amount as a plain number>|<ISO 4217 code>" — e.g. "money|2500000|USD" for "$2.5M"
+  "stock|<Yahoo Finance ticker>" — e.g. "stock|AAPL", "stock|SAP.DE"
+  "unit|<number>|<unit>" for a measurement, unit one of: in ft yd mi nmi mm cm m km oz lb st g kg t "fl oz" cup pt qt gal ml l sqft acre sqmi m2 ha km2 mph kn km/h m/s F C mpg l/100km — e.g. "unit|72|F", "unit|5|mi"
+  Otherwise an *empty string* — most selections get one.
 
 Examples:
 - "vollenden" → article: "", translation: "завершить", notes: "voll ('full') + enden ('to end') — to bring something fully to its end.", lang: "de"
@@ -449,9 +477,15 @@ ${text}
 function buildRefPrompt(text, context, url) {
   return `I am fluent in English, Russian. Translate and explain the text between the === markers, which I selected while reading the context below.
 
-Provide two fields:
+Provide three fields:
 - translation: the selected text translated into Russian — or, if it is already in Russian, into English. Expand abbreviations. Translate only the text between the markers.
-- notes: a concise note (max ~50 words) that helps the reader truly understand it. Write the note in English. If it contains or alludes to a literary, historical, or cultural reference, a named work or person, a joke, an allusion, an idiom, or a double meaning — explain what it refers to and, if it is used ironically or rhetorically or as a joke, what the actual point is. If the text is plain with no such reference, just briefly clarify its meaning, nuance, or tone. But don't just rephrase the translation.
+- notes: a concise note (max ~50 words) that helps the reader truly understand it. Write the note in English. If it contains or alludes to a literary, historical, or cultural reference, a named work or person, a joke, an allusion, an idiom, or a double meaning — explain what it refers to and, if it is used ironically or rhetorically or as a joke, what the actual point is. If the text is plain with no such reference, just briefly clarify its meaning, nuance, or tone. But don't just rephrase the translation. If the selected sentence uses a difficult grammatical construction, explain how it works in that sentence.
+- widget: a converter card shown under the answer. If the selected text is (or names) a clock time, a money amount, a measurement, or a publicly traded company / stock ticker, encode it; use the context to fill in what the selection leaves out (e.g. "5 pm" in a text about a Seattle event → Pacific time). Formats, nothing else:
+  "time|HH:MM|<IANA zone>" — add the date as "time|YYYY-MM-DD HH:MM|<IANA zone>" only if the text states it; PT → America/Los_Angeles, ET → America/New_York, CET → Europe/Berlin
+  "money|<amount as a plain number>|<ISO 4217 code>" — e.g. "money|2500000|USD" for "$2.5M"
+  "stock|<Yahoo Finance ticker>" — e.g. "stock|AAPL", "stock|SAP.DE"
+  "unit|<number>|<unit>" for a measurement, unit one of: in ft yd mi nmi mm cm m km oz lb st g kg t "fl oz" cup pt qt gal ml l sqft acre sqmi m2 ha km2 mph kn km/h m/s F C mpg l/100km — e.g. "unit|72|F", "unit|5|mi"
+  Otherwise an *empty string* — most selections get one.
 
 Selected text:
 ===
@@ -496,6 +530,9 @@ let usageLogWrite = Promise.resolve();
 // Writes are chained so two lookups finishing together (answer + background
 // Opus) can't read the same array and drop each other's entry.
 function logUsage(entry) {
+  if (typeof entry.ms === "number") {
+    entry = { ...entry, latencyBudgetMs: 2000, overBudget: (entry.totalMs ?? entry.ms) > 2000 };
+  }
   if (chrome.runtime.sendNativeMessage) {
     chrome.runtime.sendNativeMessage(OPUS_HOST, { usage: entry }).catch(() => {});
   }
@@ -674,6 +711,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((msg) => {
     if (msg.action !== "translate") return;
     const receivedAt = Date.now();
+    const totalMs = () => Date.now() - (msg.startedAt || msg.sentAt || receivedAt);
 
     let prompt, schema, kind;
     const url = (msg.url || "").substring(0, 200);
@@ -699,13 +737,13 @@ chrome.runtime.onConnect.addListener((port) => {
       entry.model = "Opus CLI";
       callOpusCli(prompt, schema, meta).then(
         (result) => {
-          logUsage({ ...entry, outcome: "ok", ms: Date.now() - receivedAt, ...tokens(meta) });
+          logUsage({ ...entry, outcome: "ok", ms: Date.now() - receivedAt, totalMs: totalMs(), ...tokens(meta) });
           try {
             port.postMessage({ type: "done", result, model: "Opus CLI" });
           } catch {}
         },
         (err) => {
-          logUsage({ ...entry, outcome: "error", ms: Date.now() - receivedAt, error: err.message.substring(0, 200) });
+          logUsage({ ...entry, outcome: "error", ms: Date.now() - receivedAt, totalMs: totalMs(), error: err.message.substring(0, 200) });
           try {
             port.postMessage({ type: "error", error: err.message });
           } catch {}
@@ -737,7 +775,7 @@ chrome.runtime.onConnect.addListener((port) => {
           );
           // "Opus fast" only when the API confirms it ran in fast mode.
           const label = meta.speed === "fast" ? `${model} fast` : model;
-          logUsage({ ...entry, model: label, outcome: "ok", ms: Date.now() - receivedAt, attempts, ...tokens(meta) });
+          logUsage({ ...entry, model: label, outcome: "ok", ms: Date.now() - receivedAt, totalMs: totalMs(), attempts, ...tokens(meta) });
           try {
             port.postMessage({ type: "done", result, model: label, timing: meta.timing });
           } catch {}
@@ -758,7 +796,7 @@ chrome.runtime.onConnect.addListener((port) => {
       }
       // Popup closed before an answer arrived — still worth knowing about
       // (e.g. a huge selection that kept failing or took too long).
-      logUsage({ ...entry, outcome: "cancelled", ms: Date.now() - receivedAt, attempts, error: lastError });
+      logUsage({ ...entry, outcome: "cancelled", ms: Date.now() - receivedAt, totalMs: totalMs(), attempts, error: lastError });
     })();
   });
 });
@@ -803,6 +841,87 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     return true;
   }
+});
+
+// --- Answer extras: Wikipedia link, exchange rates, stock quotes ---
+// Plain public endpoints, no keys. Fetched here rather than in content.js so
+// page CSP/CORS can't block them; results are kept for the worker's lifetime.
+
+const extrasCache = new Map();
+function cachedFetch(key, ttlMs, load) {
+  const hit = extrasCache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.promise;
+  const promise = load().catch((err) => {
+    extrasCache.delete(key);
+    throw err;
+  });
+  extrasCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+// First existing, non-disambiguation article for the text, trying each
+// language in order. null when there is none.
+async function wikiLookup(text, langs) {
+  const title = text.trim().replace(/\s+/g, " ");
+  if (!title || title.length > 80 || title.split(" ").length > 5) return null;
+  for (const lang of langs) {
+    if (!/^[a-z]{2,3}$/.test(lang)) continue;
+    const page = await cachedFetch(`wiki:${lang}:${title}`, 24 * 3600e3, async () => {
+      const resp = await fetch(
+        `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, "_"))}`
+      );
+      if (resp.status === 404) return null;
+      if (!resp.ok) throw new Error(`Wikipedia ${resp.status}`);
+      const j = await resp.json();
+      if (j.type !== "standard") return null;
+      return { url: j.content_urls.desktop.page, title: j.title, extract: (j.extract || "").slice(0, 300) };
+    });
+    if (page) return page;
+  }
+  return null;
+}
+
+// Rates for 1 unit of base, daily (exchangerate-api's open endpoint).
+function fxRates(base) {
+  return cachedFetch(`fx:${base}`, 3600e3, async () => {
+    const resp = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`);
+    const j = await resp.json();
+    if (j.result !== "success") throw new Error(`Unknown currency ${base}`);
+    return { rates: j.rates, updated: j.time_last_update_utc };
+  });
+}
+
+function stockQuote(ticker) {
+  return cachedFetch(`stock:${ticker}`, 60e3, async () => {
+    const resp = await fetch(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1d&interval=1d`
+    );
+    if (!resp.ok) throw new Error(`No quote for ${ticker}`);
+    const m = (await resp.json()).chart.result[0].meta;
+    const prev = m.chartPreviousClose ?? m.previousClose;
+    return {
+      symbol: m.symbol,
+      name: m.longName || m.shortName || m.symbol,
+      price: m.regularMarketPrice,
+      currency: m.currency,
+      changePct: prev ? ((m.regularMarketPrice - prev) / prev) * 100 : null,
+      time: m.regularMarketTime * 1000,
+    };
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.action !== "extras") return;
+  const job =
+    msg.kind === "wiki" ? wikiLookup(msg.text, msg.langs || ["en"])
+    : msg.kind === "fx" ? fxRates(msg.base)
+    : msg.kind === "stock" ? stockQuote(msg.ticker)
+    : Promise.reject(new Error("unknown extras kind"));
+  job.then(
+    (data) => sendResponse({ ok: true, data }),
+    (err) => sendResponse({ ok: false, error: err.message })
+  );
+  return true;
 });
 
 // Load words on install/startup

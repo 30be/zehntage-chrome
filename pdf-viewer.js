@@ -17,6 +17,44 @@ document.addEventListener("webviewerloaded", () => {
   window.PDFViewerApplicationOptions?.set("defaultUrl", "");
 });
 
+function addCopyLinkButton() {
+  const toolsMenu = document.getElementById("secondaryToolbarToggle");
+  if (!zehntageSrc || !toolsMenu) return;
+
+  const button = document.createElement("button");
+  button.id = "zehntage-copy-pdf-link";
+  button.type = "button";
+  button.className = "toolbarButton";
+  button.title = "Copy original PDF link";
+  button.setAttribute("aria-label", button.title);
+  button.innerHTML = `
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7L12 6"/>
+      <path d="M14 11a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 5.7 5.7L12 18"/>
+    </svg>`;
+
+  const status = document.createElement("div");
+  status.id = "zehntage-copy-pdf-status";
+  status.setAttribute("role", "status");
+  toolsMenu.before(button);
+  toolsMenu.parentElement.append(status);
+
+  let clearStatus;
+  button.addEventListener("click", async () => {
+    let message;
+    try {
+      await navigator.clipboard.writeText(zehntageSrc);
+      message = "Original PDF link copied";
+    } catch {
+      message = "Could not copy the PDF link";
+    }
+    clearTimeout(clearStatus);
+    status.textContent = message;
+    clearStatus = setTimeout(() => { status.textContent = ""; }, 2500);
+  });
+}
+
 function loadBytes(url) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -66,3 +104,4 @@ async function openSrc() {
 // viewer.mjs is a module (deferred), so PDFViewerApplication exists only after
 // parsing; DOMContentLoaded fires after deferred modules have run.
 document.addEventListener("DOMContentLoaded", openSrc);
+document.addEventListener("DOMContentLoaded", addCopyLinkButton);

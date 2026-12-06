@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Register native/opus-host.mjs as a native messaging host for Chrome, Brave,
-# Chromium and Firefox (desktop), so the "Ask Opus" button can reach the
-# local Claude Code CLI.
+# Chromium and Firefox (desktop), so translations can reach Codex exec and the "Ask Opus" button can reach
+# the local Claude Code CLI.
 #
 #   ./native/install.sh [chrome-extension-id]
 #
@@ -25,7 +25,7 @@ for dir in ~/.config/google-chrome/NativeMessagingHosts ~/.config/chromium/Nativ
   cat >"$dir/$NAME.json" <<EOF
 {
   "name": "$NAME",
-  "description": "ZehnTage: Ask Opus via Claude Code CLI",
+  "description": "ZehnTage: Codex exec and Claude Code CLI",
   "path": "$HOST",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://$EXT_ID/"]
@@ -39,7 +39,7 @@ mkdir -p "$dir"
 cat >"$dir/$NAME.json" <<EOF
 {
   "name": "$NAME",
-  "description": "ZehnTage: Ask Opus via Claude Code CLI",
+  "description": "ZehnTage: Codex exec and Claude Code CLI",
   "path": "$HOST",
   "type": "stdio",
   "allowed_extensions": ["$GECKO_ID"]

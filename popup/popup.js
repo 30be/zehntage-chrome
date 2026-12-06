@@ -34,15 +34,15 @@ chrome.storage.local.get(
           : groqModel === "openai/gpt-oss-20b"
             ? "groq-20b"
             : "groq-120b"
-        : provider === "claude"
+        : !provider || provider === "claude"
           ? claudeModel === "claude-haiku-5-5"
             ? "claude-haiku"
-            : claudeModel === "claude-opus-5-5"
+            : !claudeModel || claudeModel === "claude-opus-5-5"
               ? "claude-opus"
               : "claude"
           : provider === "cerebras"
             ? "cerebras"
-            : "gemini";
+            : provider === "gemini" ? "gemini" : "codex";
     if (ankiUrl) {
       ankiUrlInput.value = ankiUrl;
     }
@@ -65,7 +65,7 @@ saveBtn.addEventListener("click", () => {
       ? "claude"
       : choice === "cerebras"
         ? "cerebras"
-        : "gemini";
+        : choice === "gemini" ? "gemini" : "codex";
   const claudeModel =
     choice === "claude-haiku" ? "claude-haiku-5-5" : choice === "claude-opus" ? "claude-opus-5-5" : "claude-sonnet-5";
   const groqModel =
@@ -163,6 +163,8 @@ function renderUsage(log) {
   usageStatsEl.textContent = [
     `${log.length} entries since ${log[0].t.slice(0, 10)}`,
     `outcomes: ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(", ")}`,
+    `over 2s: ${main.filter((e) => (e.totalMs ?? e.ms) > 2000).length}/${main.length}`,
+    `answer time (ms): ${spread(main.map((e) => e.totalMs ?? e.ms))}`,
     `selection chars: ${spread(main.map((e) => e.selChars))}`,
     `selection words: ${spread(main.map((e) => e.selWords))}`,
     `input tokens: ${spread(main.map((e) => e.inTok))}`,

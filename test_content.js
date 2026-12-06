@@ -182,6 +182,63 @@ test("partial JSON: no object yet → nothing", () => {
   assertEqual(JSON.stringify(parsePartialJson("Sure! Here")), '{"fields":{},"open":null}', "chatter only");
 });
 
+
+// --- Converter widget (real code from content.js's "Answer extras" section) ---
+
+const extrasSection = src.slice(src.indexOf("// --- Answer extras:"), src.indexOf("function money("));
+const { parseWidget, timeRows, wallTimeToUtc, convertUnit } = new Function(
+  extrasSection + "\nreturn { parseWidget, timeRows, wallTimeToUtc, convertUnit };"
+)();
+
+test("widget: time with explicit date, PT → Germany across midnight", () => {
+  const w = parseWidget("time|2026-12-08 17:00|America/Los_Angeles");
+  assertEqual(new Date(w.utc).toISOString(), "2026-12-09T01:00:00.000Z", "17:00 PST = 01:00Z");
+  const rows = timeRows(w.utc, w.zone);
+  assertEqual(rows.length, 2, "source + Germany (Pacific deduped)");
+  assertEqual(rows[1].label, "Germany", "second row is Germany");
+  assert(rows[1].when.includes("02:00"), "Germany shows 02:00, got " + rows[1].when);
+  assertEqual(rows[1].dayShift, 1, "next day in Germany");
+});
+
+test("widget: DST — PDT in summer, and the gap weeks of March", () => {
+  assertEqual(new Date(wallTimeToUtc(2026, 7, 1, 17, 0, "America/Los_Angeles")).toISOString(), "2026-07-02T00:00:00.000Z", "PDT is UTC-7");
+  // 2026-03-20: US already on DST, Europe not yet → 8h apart instead of 9.
+  const utc = wallTimeToUtc(2026, 3, 20, 9, 0, "America/Los_Angeles");
+  assert(timeRows(utc, "America/Los_Angeles")[1].when.includes("17:00"), "9:00 PDT = 17:00 CET");
+  assertEqual(new Date(wallTimeToUtc(2026, 10, 25, 3, 30, "Europe/Berlin")).toISOString(), "2026-10-25T02:30:00.000Z", "after fall-back");
+});
+
+test("widget: time without date uses today in that zone; third zone gets 3 rows", () => {
+  const now = Date.UTC(2026, 11, 6, 12, 0);
+  const w = parseWidget("time|9:30|Asia/Tokyo", now);
+  assertEqual(new Date(w.utc).toISOString(), "2026-12-06T00:30:00.000Z", "Tokyo 9:30 today");
+  const rows = timeRows(w.utc, w.zone);
+  assertEqual(rows.map((r) => r.label).join(","), "Tokyo,Germany,Pacific", "labels");
+  assertEqual(rows[2].dayShift, -1, "Pacific is the previous day");
+});
+
+test("widget: money, stock, junk", () => {
+  assertEqual(JSON.stringify(parseWidget("money|2500000|usd")), '{"type":"money","amount":2500000,"currency":"USD"}', "money");
+  assertEqual(JSON.stringify(parseWidget("stock|sap.de")), '{"type":"stock","ticker":"SAP.DE"}', "stock");
+  assertEqual(parseWidget(""), null, "empty");
+  assertEqual(parseWidget("time|25:00|Europe/Berlin"), null, "bad hour");
+  assertEqual(parseWidget("time|17:00|Mars/Olympus"), null, "bad zone");
+  assertEqual(parseWidget("money|lots|USD"), null, "bad amount");
+  assertEqual(parseWidget("weather|sunny"), null, "unknown type");
+});
+
+test("widget: units convert to the other system's readable units", () => {
+  const r = (a, u) => convertUnit(a, u).map(([v, x]) => `${Math.round(v * 10) / 10} ${x}`).join(" / ");
+  assertEqual(r(72, "F"), "22.2 °C", "°F → °C");
+  assertEqual(r(5, "mi"), "8 km / 8046.7 m", "miles → km, m");
+  assertEqual(r(6, "ft"), "1.8 m / 182.9 cm", "feet → m, cm");
+  assertEqual(r(180, "lb"), "81.6 kg / 81646.6 g", "pounds → kg");
+  assertEqual(r(100, "km/h"), "62.1 mph", "km/h → mph");
+  assertEqual(r(30, "mpg"), "7.8 l/100km", "mpg → l/100km");
+  assertEqual(JSON.stringify(parseWidget("unit|1,500|sqft")), '{"type":"unit","amount":1500,"unit":"sqft"}', "comma thousands");
+  assertEqual(parseWidget("unit|3|parsec"), null, "unknown unit");
+});
+
 // --- Summary ---
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -1,3 +1,34 @@
+#zehntage-copy-pdf-link::before {
+  content: none;
+}
+
+#zehntage-copy-pdf-link svg {
+  width: var(--icon-size, 16px);
+  height: var(--icon-size, 16px);
+  color: var(--toolbar-icon-bg-color, currentColor);
+  opacity: var(--toolbar-icon-opacity, 1);
+}
+
+#zehntage-copy-pdf-link:is(:hover, :focus-visible) svg {
+  color: var(--toolbar-icon-hover-bg-color, currentColor);
+}
+
+#zehntage-copy-pdf-status {
+  position: absolute;
+  inset-block-start: var(--toolbar-height, 32px);
+  inset-inline-end: 8px;
+  z-index: 1;
+}
+
+#zehntage-copy-pdf-status:not(:empty) {
+  padding: 6px 10px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: var(--toolbar-bg-color, Canvas);
+  color: var(--main-color, CanvasText);
+  font: 13px system-ui, sans-serif;
+}
+
 .zehntage-popup {
   position: absolute;
   z-index: 2147483647;
@@ -290,4 +321,77 @@ mark.zehntage-word {
   margin-top: 8px;
   font-size: 12px;
   color: #a6adc8;
+}
+
+/* Converter card (time / money / stock) — the model's last answer field. */
+.zehntage-popup .zehntage-widget {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 6px 10px;
+  background: #181825;
+  border: 1px solid #313244;
+  border-left: 3px solid #89b4fa;
+  border-radius: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zehntage-popup .zehntage-widget-icon {
+  line-height: 1.5;
+}
+
+.zehntage-popup .zehntage-widget-rows {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.zehntage-popup .zehntage-widget-row {
+  display: flex;
+  gap: 10px;
+}
+
+.zehntage-popup .zehntage-widget-src {
+  font-weight: 600;
+  color: #cdd6f4;
+}
+
+.zehntage-popup .zehntage-widget-label {
+  min-width: 64px;
+  color: #a6adc8;
+}
+
+.zehntage-popup .zehntage-widget-dim {
+  color: #7f849c;
+}
+
+.zehntage-popup .zehntage-widget-shift {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #313244;
+  color: #f9e2af;
+  font-size: 11px;
+}
+
+.zehntage-popup .zehntage-up {
+  color: #a6e3a1;
+}
+
+.zehntage-popup .zehntage-down {
+  color: #f38ba8;
+}
+
+/* Wikipedia link next to the word, when an article exists. */
+.zehntage-popup .zehntage-wiki {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 4px;
+  color: #a6adc8;
+  text-decoration: none;
+}
+
+.zehntage-popup .zehntage-wiki:hover {
+  color: #89b4fa;
 }
