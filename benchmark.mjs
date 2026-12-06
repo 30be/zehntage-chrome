@@ -1,7 +1,7 @@
 // Live, uncached full-answer benchmark. Exit 1 for errors or answers over 2s.
 // node benchmark.mjs <provider> [model] [samples=3]
 //   provider: claude | groq | gemini | cerebras | opus-cli | codex
-//   model:    claude-haiku-5-5, claude-opus-5-5, openai/gpt-oss-20b, ... ("-" = default)
+//   model:    haiku|sonnet|opus for claude-cli; claude-haiku-5-5, claude-opus-5-5, openai/gpt-oss-20b, ... ("-" = default)
 // Keys come from ANTHROPIC_API_KEY, GROQ_API_KEY, GEMINI_API_KEY,
 // CEREBRAS_API_KEY; the CLI routes use their normal saved logins.
 // Writes benchmark-<provider>[-<model>].json.
@@ -10,7 +10,7 @@ import vm from 'node:vm';
 import {spawn} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
 
-const PROVIDERS = ['claude', 'groq', 'gemini', 'cerebras', 'opus-cli', 'codex'];
+const PROVIDERS = ['claude', 'claude-cli', 'groq', 'gemini', 'cerebras', 'opus-cli', 'codex'];
 const provider = process.argv[2] || 'claude';
 const model = process.argv[3] && process.argv[3] !== '-' ? process.argv[3] : null;
 const samples = Number(process.argv[4] || 3);
@@ -46,8 +46,34 @@ function nativeMessage(host, message) {
     child.stdin.end(Buffer.concat([head, body]));
   });
 }
+// connectNative stand-in: one long-lived host, framed JSON over stdio.
+let hostChild = null;
+function connectNative() {
+  const child = hostChild = spawn(process.execPath, ['native/opus-host.mjs'], {stdio:['pipe','pipe','inherit']});
+  const listeners = [], gone = [];
+  let buf = Buffer.alloc(0);
+  child.stdout.on('data', (c) => {
+    buf = Buffer.concat([buf, c]);
+    while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+      const len = buf.readUInt32LE(0);
+      const msg = JSON.parse(buf.subarray(4, 4 + len).toString());
+      buf = buf.subarray(4 + len);
+      listeners.forEach((f) => f(msg));
+    }
+  });
+  child.on('close', () => gone.forEach((f) => f()));
+  return {
+    postMessage(msg) {
+      const body = Buffer.from(JSON.stringify(msg)); const head = Buffer.alloc(4); head.writeUInt32LE(body.length);
+      child.stdin.write(Buffer.concat([head, body]));
+    },
+    onMessage: {addListener: (f) => listeners.push(f)},
+    onDisconnect: {addListener: (f) => gone.push(f)},
+  };
+}
 const storage = {
   provider,
+  cliModel: provider === 'claude-cli' ? model || 'haiku' : undefined,
   claudeModel: provider === 'claude' ? model || undefined : undefined,
   groqModel: provider === 'groq' ? model || undefined : undefined,
   claudeApiKey: env.ANTHROPIC_API_KEY,
@@ -57,8 +83,9 @@ const storage = {
 };
 const ctx = vm.createContext({performance, fetch, Date, TextDecoder, console, chrome: {
   storage:{local:{get:async () => storage}},
-  runtime:{sendNativeMessage:nativeMessage},
+  runtime:{sendNativeMessage:nativeMessage, connectNative},
 }});
+ctx.chrome.storage.onChanged = {addListener(){}};
 const source = fs.readFileSync('background.js','utf8');
 vm.runInContext(source.slice(0,source.indexOf('// --- Usage log ---')),ctx);
 const cases = [
@@ -67,6 +94,11 @@ const cases = [
   ['Handschuh', 'Er zog den Handschuh aus und öffnete die Tür.'],
   ['5 pm', 'The keynote starts at 5 pm PT on Tuesday in San Francisco.'],
 ];
+if (provider === 'claude-cli') {
+  // As in the browser: the worker warms the model at start, and lookups come
+  // a moment apart, so each finds a booted process.
+  await new Promise((r) => setTimeout(r, 3000));
+}
 let failed = false;
 const rows = [];
 for (let i=0; i<samples; i++) {
@@ -84,10 +116,11 @@ for (let i=0; i<samples; i++) {
       if (typeof result[key] !== 'string') throw new Error(`Missing string field: ${key}`);
     }
     const ms = Math.round(performance.now()-start);
-    const row = {provider,model,word,ms,firstChunkMs:firstChunk,pass:ms<=2000,reportedSpeed:meta.speed || null,usage:meta.usage,widget:result.widget};
+    const row = {provider,model,word,ms,firstChunkMs:firstChunk,pass:ms<=2000,reportedSpeed:meta.speed || null,usage:meta.usage,widget:result.widget,forms:result.forms};
     failed ||= !row.pass;
     rows.push(row);
     console.log(JSON.stringify(row));
+    if (provider === 'claude-cli') await new Promise((r) => setTimeout(r, 1500));
   } catch (error) {
     failed = true;
     rows.push({provider,model,word,ms:Math.round(performance.now()-start),pass:false,error:error.message});
@@ -102,3 +135,4 @@ const report = {date:new Date().toISOString(),budgetMs:2000,measurement:'request
 const tag = model ? `-${model.replace(/[^\w.-]+/g,'_')}` : '';
 fs.writeFileSync(`benchmark-${provider}${tag}.json`,JSON.stringify(report,null,2)+'\n');
 process.exitCode = failed ? 1 : 0;
+if (hostChild) hostChild.stdin.end();

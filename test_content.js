@@ -186,8 +186,8 @@ test("partial JSON: no object yet → nothing", () => {
 // --- Converter widget (real code from content.js's "Answer extras" section) ---
 
 const extrasSection = src.slice(src.indexOf("// --- Answer extras:"), src.indexOf("function money("));
-const { parseWidget, timeRows, wallTimeToUtc, convertUnit } = new Function(
-  extrasSection + "\nreturn { parseWidget, timeRows, wallTimeToUtc, convertUnit };"
+const { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets } = new Function(
+  extrasSection + "\nreturn { parseWidget, timeRows, wallTimeToUtc, convertUnit, evalArithmetic, localWidgets };"
 )();
 
 test("widget: time with explicit date, PT → Germany across midnight", () => {
@@ -237,6 +237,49 @@ test("widget: units convert to the other system's readable units", () => {
   assertEqual(r(30, "mpg"), "7.8 l/100km", "mpg → l/100km");
   assertEqual(JSON.stringify(parseWidget("unit|1,500|sqft")), '{"type":"unit","amount":1500,"unit":"sqft"}', "comma thousands");
   assertEqual(parseWidget("unit|3|parsec"), null, "unknown unit");
+});
+
+test("calc: precedence, percent, commas, junk", () => {
+  assertEqual(evalArithmetic("2+3*4"), 14, "precedence");
+  assertEqual(evalArithmetic("(2+3)*4"), 20, "parens");
+  assertEqual(evalArithmetic("2^3^2"), 512, "right-assoc power");
+  assertEqual(evalArithmetic("15% * 2,400"), 360, "percent + thousands comma");
+  assertEqual(evalArithmetic("2,5 × 4"), 10, "German decimal comma, ×");
+  assertEqual(evalArithmetic("-3 - -2"), -1, "unary minus");
+  assertEqual(evalArithmetic("2+"), null, "dangling operator");
+  assertEqual(evalArithmetic("alert(1)"), null, "not arithmetic");
+});
+
+test("model widget: new types", () => {
+  assertEqual(JSON.stringify(parseWidget("date|2026-12-22")), '{"type":"date","y":2026,"m":12,"d":22}', "date");
+  assertEqual(parseWidget("calc|0.15*2400").value, 360, "calc");
+  assertEqual(parseWidget("place|Osaka, Japan|Asia/Tokyo").zone, "Asia/Tokyo", "place");
+  assertEqual(parseWidget("flight|LH 400").url, "https://www.flightradar24.com/data/flights/lh400", "flight");
+  assertEqual(parseWidget("parcel|1Z999AA10123456784").type, "link", "parcel");
+  assertEqual(parseWidget("abbr|Bundesministerium").full, "Bundesministerium", "abbr");
+  assertEqual(parseWidget("date|2026-13-01"), null, "bad month");
+});
+
+test("local widgets: recognized without the model", () => {
+  const types = (t) => localWidgets(t).map((w) => w.type + (w.icon ? ":" + w.icon : "")).join(",");
+  assertEqual(types("#ff8800"), "color", "hex color");
+  assertEqual(localWidgets("10.1038/nature12373")[0].url, "https://doi.org/10.1038/nature12373", "DOI");
+  assertEqual(localWidgets("arXiv:2401.01234v2")[0].url, "https://arxiv.org/abs/2401.01234v2", "arXiv");
+  assertEqual(localWidgets("ISBN 978-3-16-148410-0")[0].url, "https://openlibrary.org/isbn/9783161484100", "ISBN-13");
+  assertEqual(types("978-3-16-148410-1"), "", "ISBN with wrong check digit");
+  assertEqual(types("1796515351"), "time", "unix seconds");
+  assertEqual(localWidgets("DE89 3704 0044 0532 0130 00")[0].valid, true, "valid IBAN");
+  assertEqual(localWidgets("DE89 3704 0044 0532 0130 01")[0].valid, false, "IBAN typo");
+  assertEqual(localWidgets("52.5200, 13.4050")[0].icon, "📍", "coordinates");
+  assertEqual(localWidgets("§ 823 BGB")[0].url, "https://www.gesetze-im-internet.de/bgb/__823.html", "§ BGB");
+  assertEqual(localWidgets("Art. 5 GG")[0].url, "https://www.gesetze-im-internet.de/gg/art_5.html", "Art. GG");
+  assertEqual(localWidgets("cve-2024-3094")[0].title, "CVE-2024-3094", "CVE");
+  assertEqual(localWidgets("RFC 9110")[0].url, "https://www.rfc-editor.org/rfc/rfc9110", "RFC");
+  assertEqual(localWidgets("12 * 7.5")[0].value, 90, "arithmetic");
+  assertEqual(types("2026-12-06"), "", "ISO date is not arithmetic");
+  assertEqual(types("24/7"), "", "24/7 is not arithmetic");
+  assertEqual(types("030-1234567"), "", "phone number is not arithmetic");
+  assertEqual(types("Handschuh"), "", "plain word");
 });
 
 // --- Summary ---

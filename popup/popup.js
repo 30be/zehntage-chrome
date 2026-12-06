@@ -12,8 +12,8 @@ const wordCountEl = document.getElementById("word-count");
 
 // Load existing settings
 chrome.storage.local.get(
-  ["apiKey", "groqApiKey", "claudeApiKey", "cerebrasApiKey", "groqModel", "claudeModel", "provider", "ankiUrl", "ankiKey", "sitePatterns", "words"],
-  ({ apiKey, groqApiKey, claudeApiKey, cerebrasApiKey, groqModel, claudeModel, provider, ankiUrl, ankiKey, sitePatterns, words }) => {
+  ["apiKey", "groqApiKey", "claudeApiKey", "cerebrasApiKey", "groqModel", "claudeModel", "cliModel", "provider", "ankiUrl", "ankiKey", "sitePatterns", "words"],
+  ({ apiKey, groqApiKey, claudeApiKey, cerebrasApiKey, groqModel, claudeModel, cliModel, provider, ankiUrl, ankiKey, sitePatterns, words }) => {
     if (apiKey) {
       keyInput.value = apiKey;
       statusEl.textContent = "Key saved.";
@@ -28,7 +28,9 @@ chrome.storage.local.get(
       cerebrasKeyInput.value = cerebrasApiKey;
     }
     providerInput.value =
-      provider === "groq"
+      provider === "claude-cli"
+        ? `cli-${cliModel || "haiku"}`
+        : provider === "groq"
         ? groqModel === "qwen/qwen3.6-27b"
           ? "groq-qwen"
           : groqModel === "openai/gpt-oss-20b"
@@ -59,13 +61,16 @@ chrome.storage.local.get(
 
 saveBtn.addEventListener("click", () => {
   const choice = providerInput.value;
-  const provider = choice.startsWith("groq")
+  const provider = choice.startsWith("cli-")
+    ? "claude-cli"
+    : choice.startsWith("groq")
     ? "groq"
     : choice.startsWith("claude")
       ? "claude"
       : choice === "cerebras"
         ? "cerebras"
         : choice === "gemini" ? "gemini" : "codex";
+  const cliModel = choice.startsWith("cli-") ? choice.slice(4) : undefined;
   const claudeModel =
     choice === "claude-haiku" ? "claude-haiku-5-5" : choice === "claude-opus" ? "claude-opus-5-5" : "claude-sonnet-5";
   const groqModel =
@@ -109,7 +114,7 @@ saveBtn.addEventListener("click", () => {
     .filter((l) => l.length > 0);
 
   chrome.storage.local.set(
-    { apiKey: key, groqApiKey: groqKey, claudeApiKey: claudeKey, cerebrasApiKey: cerebrasKey, provider, groqModel, claudeModel, ankiUrl, ankiKey, sitePatterns },
+    { apiKey: key, groqApiKey: groqKey, claudeApiKey: claudeKey, cerebrasApiKey: cerebrasKey, provider, groqModel, claudeModel, ...(cliModel ? { cliModel } : {}), ankiUrl, ankiKey, sitePatterns },
     () => {
       ankiUrlInput.value = ankiUrl;
       statusEl.textContent = "Saved!";

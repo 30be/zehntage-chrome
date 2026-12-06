@@ -59,12 +59,27 @@ on touch devices).
 - **Single word**: shows translation + etymology + "Add to Anki" button
 - **Multi-word selection**: shows translation only
 - **Already saved words**: highlighted with a red underline; selecting shows cached translation
-- **Converter card**: when the selection is a clock time, money amount,
-  measurement or stock, the answer ends with a card — the time in its own zone,
-  Germany and Pacific (DST-aware, computed locally); the amount in EUR/USD/RUB
-  (open.er-api.com, daily); imperial ⇄ metric; or the live quote (Yahoo Finance)
+- **Helper cards** at the end of the answer, from the model: a clock time in its
+  own zone, Germany and Pacific (DST-aware, computed locally); a date with
+  weekday and "in 16 days"; money in EUR/USD/RUB (open.er-api.com); imperial ⇄
+  metric; stock or crypto quote (Yahoo Finance); arithmetic; a place with its
+  local time and an OpenStreetMap link; flight status; parcel tracking; the full
+  form of an abbreviation
+- **Instant cards**, recognized in the selection without the model: colors,
+  DOI, arXiv, ISBN, Unix timestamps, IBAN (checksum), coordinates, § BGB /
+  Art. GG (gesetze-im-internet.de), CVE, RFC, plain arithmetic
+- **German words**: key forms under the word ("des Hauses · die Häuser") and
+  DWDS / Duden links; other languages get a Wiktionary link
 - **Wikipedia**: a small W next to the word links its article, if one exists
   (page language first, then English) — checked without the model
+
+### Claude via your Claude Code login (no API key)
+
+Pick "Claude Haiku/Sonnet/Opus 5.5 (Claude Code login)" in the settings. The
+native host (`native/install.sh`) then keeps one booted `claude` process per
+model waiting, and streams the answer back over a long-lived native port.
+Measured end to end for a word: Haiku ~1.2s (first text ~0.8s), Sonnet and
+Opus ~2.1s; a cold `claude -p` per lookup took ~4s.
 
 ### Site filtering
 
@@ -112,7 +127,8 @@ not just the first token. Fast mode does not guarantee a sub-2-second response.
 Run live, uncached benchmarks with the actual word prompts and native host:
 
 ```sh
-# node benchmark.mjs <claude|groq|gemini|cerebras|opus-cli|codex> [model|-] [samples]
+# node benchmark.mjs <claude|claude-cli|groq|gemini|cerebras|opus-cli|codex> [model|-] [samples]
+node benchmark.mjs claude-cli haiku 8          # Claude Code login; haiku|sonnet|opus
 node benchmark.mjs claude claude-haiku-5-5 4   # needs ANTHROPIC_API_KEY
 node benchmark.mjs claude claude-opus-5-5 4
 node benchmark.mjs groq openai/gpt-oss-20b 4   # needs GROQ_API_KEY

@@ -16,8 +16,10 @@ let opusCache = {};
 let answerModelIsOpus = false;
 // Answers are labelled "Opus fast" / "Opus" (API) or "Opus CLI" (claude -p).
 const isOpusLabel = (model) => typeof model === "string" && model.startsWith("Opus");
-function updateAnswerModel({ provider, claudeModel }) {
-  answerModelIsOpus = (!provider || provider === "claude") && (!claudeModel || claudeModel === "claude-opus-5-5");
+function updateAnswerModel({ provider, claudeModel, cliModel }) {
+  answerModelIsOpus =
+    ((!provider || provider === "claude") && (!claudeModel || claudeModel === "claude-opus-5-5")) ||
+    (provider === "claude-cli" && cliModel === "opus");
 }
 let knownWords = {};
 let enabled = false;
@@ -39,7 +41,7 @@ function isMobile() {
 
 // Which stored key gates the currently selected provider.
 function hasKeyForProvider(provider, keys) {
-  if (provider === "codex") return true;
+  if (provider === "codex" || provider === "claude-cli") return true; // CLI logins, no key
   if (provider === "groq") return !!keys.groqApiKey;
   if (provider === "claude") return !!keys.claudeApiKey;
   if (provider === "cerebras") return !!keys.cerebrasApiKey;
@@ -160,7 +162,8 @@ function showLoading(rect) {
   createPopup(rect, '<span class="zehntage-loading">Translating...</span>');
 }
 
-function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model, timingTitle, widget) {
+// extra: { widget, forms } — the model's helper-card field and German forms.
+function showTranslation(rect, word, translation, notes, context, article, isSingleWord, pageContext, elapsed, lang, model, timingTitle, extra = {}) {
   const wordLower = word.toLowerCase();
   const alreadySaved = knownWords.hasOwnProperty(wordLower);
   const display = article ? `${article} ${word}` : word;
@@ -175,11 +178,19 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
     html += ` <button class="btn-speak" data-text="${escapeAttr(display)}" data-lang="${escapeAttr(speakLang)}" title="Pronounce" aria-label="Pronounce">${SPEAKER_ICON}</button>`;
   }
 
+  if (extra.forms) {
+    html += `<div class="zehntage-forms">${escapeHtml(extra.forms)}</div>`;
+  }
   if (notes) {
     html += `<div class="notes">${escapeHtml(notes)}</div>`;
   }
-  const parsedWidget = parseWidget(widget);
-  if (parsedWidget) html += `<div class="zehntage-widget">${widgetHtml(parsedWidget)}</div>`;
+  // Instant cards from the selection itself first, then the model's.
+  const widgets = localWidgets(word);
+  const modelWidget = parseWidget(extra.widget);
+  if (modelWidget && !widgets.some((w) => w.type === modelWidget.type)) widgets.push(modelWidget);
+  for (const w of widgets) html += `<div class="zehntage-widget">${widgetHtml(w)}</div>`;
+  const dict = dictionaryLinks(word, lang, isSingleWord, article);
+  if (dict) html += `<div class="zehntage-dict">${dict}</div>`;
   if (elapsed) {
     const label = model ? `${elapsed} · ${model}` : elapsed;
     const title = timingTitle ? ` title="${escapeAttr(timingTitle)}"` : "";
@@ -206,7 +217,7 @@ function showTranslation(rect, word, translation, notes, context, article, isSin
   html += `<div class="actions">${actions}</div>`;
 
   const el = createPopup(rect, html);
-  if (parsedWidget) fillWidget(el, parsedWidget);
+  el.querySelectorAll(".zehntage-widget").forEach((cardEl, k) => fillWidget(cardEl, widgets[k]));
   attachWikiLink(el, word, lang);
 
   const speakBtn = el.querySelector(".btn-speak");
@@ -554,12 +565,13 @@ function askOpus(btn, rect, text, context, isSingleWord) {
         article: r.article || "",
         lang: r.lang || "",
         widget: r.widget || "",
+        forms: r.forms || "",
         model,
       };
       // A new selection or dismissal since the click → nothing to override.
       if (!shouldRender(myGen, requestSeq)) return;
       const elapsed = formatElapsed(performance.now() - startTime);
-      showTranslation(rect, text, r.translation, r.notes, r.context, r.article || "", isSingleWord, context, elapsed, r.lang || "", model, "", r.widget || "");
+      showTranslation(rect, text, r.translation, r.notes, r.context, r.article || "", isSingleWord, context, elapsed, r.lang || "", model, "", { widget: r.widget, forms: r.forms });
     },
     (err) => {
       if (!shouldRender(myGen, requestSeq)) return;
@@ -606,7 +618,182 @@ function parseWidget(raw, now = Date.now()) {
   if (parts[0] === "stock" && parts.length === 2 && /^[A-Za-z0-9.\-^=]{1,15}$/.test(parts[1])) {
     return { type: "stock", ticker: parts[1].toUpperCase() };
   }
+  if (parts[0] === "date" && parts.length === 2) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(parts[1]);
+    if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return null;
+    return { type: "date", y: +m[1], m: +m[2], d: +m[3] };
+  }
+  if (parts[0] === "calc" && parts.length === 2) {
+    const value = evalArithmetic(parts[1]);
+    return value === null ? null : { type: "calc", expr: parts[1], value };
+  }
+  if (parts[0] === "place" && parts.length === 3 && parts[1] && isTimeZone(parts[2])) {
+    return { type: "place", name: parts[1], zone: parts[2] };
+  }
+  if (parts[0] === "flight" && parts.length === 2 && /^[A-Z0-9]{2}\d{1,4}[A-Z]?$/i.test(parts[1].replace(/\s/g, ""))) {
+    const code = parts[1].replace(/\s/g, "").toUpperCase();
+    return { type: "link", icon: "✈️", title: `Flight ${code}`, sub: "live status on Flightradar24", url: `https://www.flightradar24.com/data/flights/${code.toLowerCase()}` };
+  }
+  if (parts[0] === "parcel" && parts.length === 2 && /^[A-Z0-9]{8,35}$/i.test(parts[1].replace(/\s/g, ""))) {
+    const code = parts[1].replace(/\s/g, "").toUpperCase();
+    return { type: "link", icon: "📦", title: code, sub: "track shipment (any carrier)", url: `https://parcelsapp.com/en/tracking/${code}` };
+  }
+  if (parts[0] === "abbr" && parts.length === 2 && parts[1]) {
+    return { type: "abbr", full: parts[1] };
+  }
   return null;
+}
+
+// --- Arithmetic without eval: + - * / ^ %, parentheses, unary minus ---
+// "1,500" is a thousands separator, "2,5" a German decimal comma. null when
+// the text isn't a well-formed expression.
+function evalArithmetic(src) {
+  const text = String(src)
+    .replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
+    .replace(/,/g, ".")
+    .replace(/[×x·]/g, "*")
+    .replace(/[÷:]/g, "/")
+    .replace(/[−–]/g, "-")
+    .replace(/\s+/g, "");
+  if (!text || !/^[\d.+\-*/^%()]+$/.test(text)) return null;
+  let i = 0;
+  const peek = () => text[i];
+  function primary() {
+    if (peek() === "(") {
+      i++;
+      const v = sum();
+      if (peek() !== ")") throw 0;
+      i++;
+      return v;
+    }
+    if (peek() === "-") {
+      i++;
+      return -power();
+    }
+    if (peek() === "+") {
+      i++;
+      return power();
+    }
+    const m = /^\d+(?:\.\d+)?|^\.\d+/.exec(text.slice(i));
+    if (!m) throw 0;
+    i += m[0].length;
+    let v = Number(m[0]);
+    while (peek() === "%") {
+      i++;
+      v /= 100;
+    }
+    return v;
+  }
+  function power() {
+    const base = primary();
+    if (peek() === "^") {
+      i++;
+      return base ** power(); // right-associative
+    }
+    return base;
+  }
+  function product() {
+    let v = power();
+    while (peek() === "*" || peek() === "/") v = text[i++] === "*" ? v * power() : v / power();
+    return v;
+  }
+  function sum() {
+    let v = product();
+    while (peek() === "+" || peek() === "-") v = text[i++] === "+" ? v + product() : v - product();
+    return v;
+  }
+  try {
+    const v = sum();
+    return i === text.length && Number.isFinite(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// --- Things recognized in the selection itself, without the model ---
+
+function isbnValid(d) {
+  if (d.length === 10) {
+    let sum = 0;
+    for (let k = 0; k < 10; k++) sum += (d[k] === "X" ? 10 : +d[k]) * (10 - k);
+    return sum % 11 === 0;
+  }
+  if (d.length === 13 && /^97[89]/.test(d)) {
+    let sum = 0;
+    for (let k = 0; k < 13; k++) sum += +d[k] * (k % 2 ? 3 : 1);
+    return sum % 10 === 0;
+  }
+  return false;
+}
+
+function ibanValid(iban) {
+  const moved = iban.slice(4) + iban.slice(0, 4);
+  let rem = 0;
+  for (const ch of moved) {
+    const v = /\d/.test(ch) ? ch : String(ch.charCodeAt(0) - 55);
+    for (const digit of v) rem = (rem * 10 + +digit) % 97;
+  }
+  return rem === 1;
+}
+
+// German federal laws whose gesetze-im-internet.de path is just the
+// lowercased abbreviation.
+const LAWS = new Set(["BGB", "StGB", "HGB", "ZPO", "StPO", "AO", "GmbHG", "AktG", "UrhG", "BDSG", "AufenthG", "EStG", "UStG", "KSchG", "ArbZG", "BUrlG", "StVO", "StVG", "VwVfG", "SGB", "TMG", "TTDSG", "PatG", "MarkenG", "InsO", "BetrVG", "WEG", "BauGB"]);
+
+function localWidgets(raw) {
+  const t = raw.trim();
+  const out = [];
+  if (!t || t.length > 120) return out;
+  let m;
+  if ((m = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(t)) || /^(rgb|hsl)a?\([\d\s.,%/]+\)$/i.test(t)) {
+    out.push({ type: "color", css: t });
+  }
+  if ((m = /^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/\S+)$/i.exec(t))) {
+    out.push({ type: "link", icon: "📄", title: m[1], sub: "open via doi.org", url: `https://doi.org/${m[1]}` });
+  }
+  if ((m = /^(?:arXiv:\s*)?(\d{4}\.\d{4,5})(v\d+)?$/i.exec(t))) {
+    out.push({ type: "link", icon: "📄", title: `arXiv:${m[1]}${m[2] || ""}`, sub: "abstract on arxiv.org", url: `https://arxiv.org/abs/${m[1]}${m[2] || ""}` });
+  }
+  const isbn = t.replace(/^ISBN(?:-1[03])?:?\s*/i, "").replace(/[\s-]/g, "").toUpperCase();
+  if (/^(\d{9}[\dX]|\d{13})$/.test(isbn) && isbnValid(isbn)) {
+    out.push({ type: "link", icon: "📚", title: `ISBN ${isbn}`, sub: "book on Open Library", url: `https://openlibrary.org/isbn/${isbn}` });
+  }
+  if (/^\d{10}(\d{3})?$/.test(t)) {
+    const ms = t.length === 13 ? +t : +t * 1000;
+    if (ms > Date.UTC(2001, 0) && ms < Date.UTC(2040, 0)) out.push({ type: "time", utc: ms, zone: "UTC", label: "Unix time" });
+  }
+  const iban = t.replace(/\s/g, "").toUpperCase();
+  if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) {
+    out.push({ type: "iban", iban, valid: ibanValid(iban) });
+  }
+  if ((m = /^(-?\d{1,2}\.\d{2,})°?\s*([NS])?[,;\s]\s*(-?\d{1,3}\.\d{2,})°?\s*([EOW])?$/i.exec(t))) {
+    const lat = +m[1] * (/s/i.test(m[2] || "") ? -1 : 1);
+    const lon = +m[3] * (/w/i.test(m[4] || "") ? -1 : 1);
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      out.push({ type: "link", icon: "📍", title: `${lat}, ${lon}`, sub: "show on OpenStreetMap", url: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}` });
+    }
+  }
+  if ((m = /^§+\s*(\d+[a-z]?)(?:\s+(?:Abs\.|Absatz)\s*\d+)?(?:\s+(?:S\.|Satz)\s*\d+)?\s+([A-Za-zÄÖÜäöü]+)$/.exec(t))) {
+    const law = [...LAWS].find((l) => l.toLowerCase() === m[2].toLowerCase());
+    if (law) out.push({ type: "link", icon: "⚖️", title: `§ ${m[1]} ${law}`, sub: "Gesetze im Internet", url: `https://www.gesetze-im-internet.de/${law.toLowerCase()}/__${m[1]}.html` });
+  }
+  if ((m = /^Art(?:\.|ikel)\s*(\d+[a-z]?)(?:\s+(?:Abs\.|Absatz)\s*\d+)?\s+GG$/i.exec(t))) {
+    out.push({ type: "link", icon: "⚖️", title: `Art. ${m[1]} GG`, sub: "Grundgesetz, Gesetze im Internet", url: `https://www.gesetze-im-internet.de/gg/art_${m[1]}.html` });
+  }
+  if ((m = /^CVE-(\d{4})-(\d{4,})$/i.exec(t))) {
+    out.push({ type: "link", icon: "🛡️", title: t.toUpperCase(), sub: "NVD vulnerability entry", url: `https://nvd.nist.gov/vuln/detail/${t.toUpperCase()}` });
+  }
+  if ((m = /^RFC\s*(\d{1,5})$/i.exec(t))) {
+    out.push({ type: "link", icon: "📜", title: `RFC ${m[1]}`, sub: "rfc-editor.org", url: `https://www.rfc-editor.org/rfc/rfc${m[1]}` });
+  }
+  // A bare arithmetic expression (needs an operator between numbers).
+  // Dates ("2026-12-06", "12/06/2026"), phone numbers ("030-1234") and "24/7"
+  // look like arithmetic, so a lone "/" or an unspaced "-" doesn't count.
+  if (/^[\d\s.,+\-*/^%()×÷x−–]+$/.test(t) && /\d/.test(t) && /[+*^×÷x]|\s[-−–]\s/.test(t)) {
+    const value = evalArithmetic(t);
+    if (value !== null) out.push({ type: "calc", expr: t, value });
+  }
+  return out;
 }
 
 function parseAmount(s) {
@@ -728,11 +915,59 @@ function money(amount, currency) {
 
 const FX_TARGETS = ["EUR", "USD", "RUB"];
 
+const card = (icon, rows) =>
+  `<span class="zehntage-widget-icon">${icon}</span><div class="zehntage-widget-rows">${rows}</div>`;
+const row = (html, cls = "") => `<div class="zehntage-widget-row${cls ? " " + cls : ""}"><span>${html}</span></div>`;
+
+function relDays(days) {
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  if (days === -1) return "yesterday";
+  const a = Math.abs(days);
+  const span = a >= 60 ? `${Math.round(a / 30.44)} months` : a >= 14 ? `${Math.round(a / 7)} weeks (${a} days)` : `${a} days`;
+  return days > 0 ? `in ${span}` : `${span} ago`;
+}
+
 function widgetHtml(w) {
+  if (w.type === "date") {
+    const utc = Date.UTC(w.y, w.m - 1, w.d);
+    const now = zonedParts(Date.now(), "Europe/Berlin");
+    const days = Math.round((utc - Date.UTC(now.year, now.month - 1, now.day)) / 864e5);
+    const when = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(utc);
+    return card("📅", row(escapeHtml(when), "zehntage-widget-src") + row(escapeHtml(relDays(days)), "zehntage-widget-dim"));
+  }
+  if (w.type === "calc") {
+    return card("🧮", row(escapeHtml(w.expr), "zehntage-widget-dim") + row("= " + escapeHtml(fmtNum(w.value)), "zehntage-widget-src"));
+  }
+  if (w.type === "place") {
+    const now = Date.now();
+    const when = new Intl.DateTimeFormat("en-GB", { timeZone: w.zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+    const diffH = (zoneOffsetMs(now, w.zone) - zoneOffsetMs(now, "Europe/Berlin")) / 36e5;
+    const diff = diffH === 0 ? "same time as Germany" : `${diffH > 0 ? "+" : ""}${diffH}h vs Germany`;
+    const url = `https://www.openstreetmap.org/search?query=${encodeURIComponent(w.name)}`;
+    return card("📍", row(`<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.name)}</a>`, "zehntage-widget-src") +
+      row(`now ${escapeHtml(when)} <span class="zehntage-widget-dim">· ${escapeHtml(diff)}</span>`));
+  }
+  if (w.type === "link") {
+    return card(w.icon, row(`<a href="${escapeAttr(w.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.title)}</a>`, "zehntage-widget-src") +
+      (w.sub ? row(escapeHtml(w.sub), "zehntage-widget-dim") : ""));
+  }
+  if (w.type === "abbr") {
+    return card("🔤", row(escapeHtml(w.full), "zehntage-widget-src"));
+  }
+  if (w.type === "color") {
+    return card(`<span class="zehntage-swatch" style="background:${escapeAttr(w.css)}"></span>`, row(escapeHtml(w.css), "zehntage-widget-src"));
+  }
+  if (w.type === "iban") {
+    const pretty = w.iban.replace(/(.{4})/g, "$1 ").trim();
+    const bank = w.iban.startsWith("DE") ? ` · BLZ ${w.iban.slice(4, 12)}` : "";
+    return card("🏦", row(escapeHtml(pretty), "zehntage-widget-src") +
+      row(w.valid ? `valid IBAN · ${escapeHtml(w.iban.slice(0, 2))}${escapeHtml(bank)}` : '<span class="zehntage-down">checksum wrong — typo?</span>'));
+  }
   if (w.type === "time") {
     return '<span class="zehntage-widget-icon">🕒</span><div class="zehntage-widget-rows">' +
       timeRows(w.utc, w.zone).map((r, i) =>
-        `<div class="zehntage-widget-row${i === 0 ? " zehntage-widget-src" : ""}"><span class="zehntage-widget-label">${escapeHtml(r.label)}</span>` +
+        `<div class="zehntage-widget-row${i === 0 ? " zehntage-widget-src" : ""}"><span class="zehntage-widget-label">${escapeHtml(i === 0 && w.label ? w.label : r.label)}</span>` +
         `<span>${escapeHtml(r.when)} <span class="zehntage-widget-dim">${escapeHtml(r.abbr)}</span>` +
         (r.dayShift ? ` <span class="zehntage-widget-shift">${r.dayShift > 0 ? "+" : ""}${r.dayShift}d</span>` : "") +
         "</span></div>").join("") + "</div>";
@@ -763,7 +998,7 @@ function extras(req) {
 // Money and stock rows need live data — filled in after the popup is drawn,
 // only while that same popup is still open.
 async function fillWidget(el, w) {
-  if (w.type === "time" || w.type === "unit") return;
+  if (w.type !== "money" && w.type !== "stock") return;
   const slot = el.querySelector(".zehntage-widget-fill");
   if (!slot) return;
   try {
@@ -787,6 +1022,18 @@ async function fillWidget(el, w) {
   } catch (err) {
     if (el.isConnected) slot.textContent = err.message;
   }
+}
+
+// Dictionary links for a single word: DWDS + Duden for German, Wiktionary
+// for everything else.
+function dictionaryLinks(word, lang, isSingleWord, article) {
+  if (!isSingleWord || word.length > 40) return "";
+  const l = (lang || (article ? "de" : "")).slice(0, 2).toLowerCase();
+  const a = (url, label) => `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  const w = encodeURIComponent(word);
+  if (l === "de") return a(`https://www.dwds.de/wb/${w}`, "DWDS") + a(`https://www.duden.de/suchen/dudenonline/${w}`, "Duden");
+  if (!l) return "";
+  return a(`https://en.wiktionary.org/wiki/${w}#${{ en: "English", ru: "Russian", fr: "French", es: "Spanish", it: "Italian", ja: "Japanese", nl: "Dutch" }[l] || ""}`, "Wiktionary");
 }
 
 // Wikipedia article for the selection: the page's language first, then the
@@ -1045,7 +1292,7 @@ async function lookupSelection() {
       c.lang || "",
       c.model,
       "",
-      c.widget || ""
+      { widget: c.widget, forms: c.forms }
     );
     return;
   }
@@ -1121,6 +1368,7 @@ async function lookupSelection() {
       article: result.article || "",
       lang: result.lang || "",
       widget: result.widget || "",
+      forms: result.forms || "",
       model,
     };
     showTranslation(
@@ -1136,7 +1384,7 @@ async function lookupSelection() {
       result.lang || "",
       model,
       timingTitle,
-      result.widget || ""
+      { widget: result.widget, forms: result.forms }
     );
   } catch (err) {
     if (!shouldRender(myGen, requestSeq)) return;
@@ -1323,6 +1571,7 @@ async function init() {
     "cerebrasApiKey",
     "provider",
     "claudeModel",
+    "cliModel",
   ]);
   updateAnswerModel(keys);
   apiKeyPresent = hasKeyForProvider(keys.provider || "claude", keys);
@@ -1350,10 +1599,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // same text asks the new one. Firefox reports unchanged keys too, hence the
   // value check (saving other settings shouldn't wipe the cache). Opus answers
   // don't depend on that setting, so they stay.
-  if (changes.provider || changes.claudeModel) {
-    chrome.storage.local.get(["provider", "claudeModel"]).then(updateAnswerModel);
+  if (changes.provider || changes.claudeModel || changes.cliModel) {
+    chrome.storage.local.get(["provider", "claudeModel", "cliModel"]).then(updateAnswerModel);
   }
-  if (["provider", "groqModel", "claudeModel"].some((k) => changes[k] && changes[k].oldValue !== changes[k].newValue)) {
+  if (["provider", "groqModel", "claudeModel", "cliModel"].some((k) => changes[k] && changes[k].oldValue !== changes[k].newValue)) {
     lookupCache = Object.fromEntries(Object.entries(lookupCache).filter(([, v]) => isOpusLabel(v.model)));
   }
   if (

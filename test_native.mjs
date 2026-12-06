@@ -80,7 +80,7 @@ let provider = "codex";
 let nativeRequest;
 const context = vm.createContext({
   chrome: {
-    storage: {local: {get: async () => ({provider})}},
+    storage: {local: {get: async () => ({provider})}, onChanged: {addListener() {}}},
     runtime: {sendNativeMessage: async (host, message) => {
       nativeRequest = {host, ...message};
       return {text: '{"translation":"дом"}', usage: {in:10, out:2}};
