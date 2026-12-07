@@ -556,9 +556,9 @@ Provide seven fields:
 - widget: a helper card shown under the answer. If the selected text is (or names) one of the things below, encode it; use the context to fill in what the selection leaves out (e.g. "5 pm" in a text about a Seattle event → Pacific time). Exactly one of these formats:
   "time|HH:MM|<IANA zone>" — a clock time; "time|YYYY-MM-DD HH:MM|<IANA zone>" if the date is known. PT → America/Los_Angeles, ET → America/New_York, CET → Europe/Berlin
   "date|YYYY-MM-DD" — a calendar date without a clock time; resolve "next Tuesday", "on the 12th" etc. against today's date
-  "money|<amount as a plain number>|<ISO 4217 code>" — e.g. "money|2500000|USD" for "$2.5M"
+  "money|<amount as a plain number>|<currency code>" — any amount of money, cryptocurrency included: "money|2500000|USD" for "$2.5M", "money|0.000057|BTC"
   "unit|<number>|<unit>" — a measurement; unit one of: in ft yd mi nmi mm cm m km oz lb st g kg t "fl oz" cup pt qt gal ml l sqft acre sqmi m2 ha km2 mph kn km/h m/s F C mpg l/100km — e.g. "unit|72|F"
-  "stock|<Yahoo Finance ticker>" — a listed company or a cryptocurrency, e.g. "stock|AAPL", "stock|SAP.DE", "stock|BTC-USD"
+  "stock|<Yahoo Finance ticker>" — a listed company, or a cryptocurrency named without an amount: "stock|AAPL", "stock|SAP.DE", "stock|BTC-USD"
   "calc|<arithmetic expression>" — numbers to work out, with only digits . + - * / ^ ( ); e.g. "15% of 2,400" → "calc|0.15*2400"
   "place|<place name, country>|<IANA zone>" — a city, region or address, e.g. "place|Osaka, Japan|Asia/Tokyo"
   "flight|<IATA flight number>" — e.g. "flight|LH400"
@@ -607,9 +607,9 @@ Provide three fields:
 - widget: a helper card shown under the answer. If the selected text is (or names) one of the things below, encode it; use the context to fill in what the selection leaves out (e.g. "5 pm" in a text about a Seattle event → Pacific time). Exactly one of these formats:
   "time|HH:MM|<IANA zone>" — a clock time; "time|YYYY-MM-DD HH:MM|<IANA zone>" if the date is known. PT → America/Los_Angeles, ET → America/New_York, CET → Europe/Berlin
   "date|YYYY-MM-DD" — a calendar date without a clock time; resolve "next Tuesday", "on the 12th" etc. against today's date
-  "money|<amount as a plain number>|<ISO 4217 code>" — e.g. "money|2500000|USD" for "$2.5M"
+  "money|<amount as a plain number>|<currency code>" — any amount of money, cryptocurrency included: "money|2500000|USD" for "$2.5M", "money|0.000057|BTC"
   "unit|<number>|<unit>" — a measurement; unit one of: in ft yd mi nmi mm cm m km oz lb st g kg t "fl oz" cup pt qt gal ml l sqft acre sqmi m2 ha km2 mph kn km/h m/s F C mpg l/100km — e.g. "unit|72|F"
-  "stock|<Yahoo Finance ticker>" — a listed company or a cryptocurrency, e.g. "stock|AAPL", "stock|SAP.DE", "stock|BTC-USD"
+  "stock|<Yahoo Finance ticker>" — a listed company, or a cryptocurrency named without an amount: "stock|AAPL", "stock|SAP.DE", "stock|BTC-USD"
   "calc|<arithmetic expression>" — numbers to work out, with only digits . + - * / ^ ( ); e.g. "15% of 2,400" → "calc|0.15*2400"
   "place|<place name, country>|<IANA zone>" — a city, region or address, e.g. "place|Osaka, Japan|Asia/Tokyo"
   "flight|<IATA flight number>" — e.g. "flight|LH400"

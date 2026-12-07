@@ -1045,16 +1045,24 @@ function timeRows(utc, zone) {
 }
 
 function money(amount, currency) {
+  const a = Math.abs(amount);
   try {
     return new Intl.NumberFormat("de-DE", {
       style: "currency", currency,
-      notation: Math.abs(amount) >= 1e6 ? "compact" : "standard",
-      maximumFractionDigits: Math.abs(amount) >= 100 ? 0 : 2,
+      notation: a >= 1e6 ? "compact" : "standard",
+      // Below 1 (fees, satoshis, cents of a token) fixed decimals would round
+      // to 0,00 — keep 3 significant digits instead. Millions: "2,5 Mio. $".
+      ...(a > 0 && a < 1
+        ? { maximumSignificantDigits: 3 }
+        : { maximumFractionDigits: a >= 1e6 ? 1 : a >= 100 ? 0 : 2 }),
     }).format(amount);
   } catch {
     return `${amount} ${currency}`;
   }
 }
+
+// Not in the exchange-rate feed; priced through Yahoo's <CODE>-USD instead.
+const CRYPTO = new Set(["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "TRX", "TON", "LTC", "DOT", "AVAX", "LINK", "BNB", "XMR", "USDT", "USDC", "SHIB", "MATIC", "POL", "BCH", "XLM", "ATOM", "NEAR", "ARB", "OP", "SUI", "APT"]);
 
 const FX_TARGETS = ["EUR", "USD", "RUB"];
 
@@ -1201,9 +1209,21 @@ async function fillWidget(el, w) {
         : "";
       html = row([price && `Steam ${price}`, g.metascore && `Metacritic <b>${escapeHtml(g.metascore)}</b>`].filter(Boolean).join(" · ") || "on Steam");
     } else if (w.type === "money") {
-      const { rates } = await extras({ kind: "fx", base: w.currency });
-      html = FX_TARGETS.filter((c) => c !== w.currency && rates[c])
-        .map((c) => `<div class="zehntage-widget-row"><span>≈ ${escapeHtml(money(w.amount * rates[c], c))}</span></div>`).join("");
+      let base = w.currency;
+      let amount = w.amount;
+      let unitLine = "";
+      let fx = CRYPTO.has(base) ? null : await extras({ kind: "fx", base }).catch(() => null);
+      if (!fx) {
+        // Crypto (or anything else the rate feed lacks): its USD price, then
+        // the normal USD rates.
+        const q = await extras({ kind: "stock", ticker: `${base}-USD` });
+        amount = w.amount * q.price;
+        unitLine = row(`1 ${escapeHtml(base)} ≈ ${escapeHtml(money(q.price, "USD"))}`, "zehntage-widget-dim");
+        base = "USD";
+        fx = await extras({ kind: "fx", base });
+      }
+      html = FX_TARGETS.filter((c) => c !== w.currency && fx.rates[c])
+        .map((c) => row(`≈ ${escapeHtml(money(amount * fx.rates[c], c))}`)).join("") + unitLine;
     } else {
       const q = await extras({ kind: "stock", ticker: w.ticker });
       const pct = q.changePct == null ? "" : ` <span class="${q.changePct >= 0 ? "zehntage-up" : "zehntage-down"}">${q.changePct >= 0 ? "▲" : "▼"} ${Math.abs(q.changePct).toFixed(2)}%</span>`;
